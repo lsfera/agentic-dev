@@ -13,6 +13,21 @@ export type ShellExec = (file: string, args: string[]) => Promise<{ stdout: stri
 
 export type GitRun = (args: string[]) => Promise<unknown>;
 
+/** Exec seam used by noHooksGitRun — allows unit testing without spawning real git. */
+export type GitExec = (file: string, args: string[], opts: { cwd: string }) => Promise<unknown>;
+
+/**
+ * Returns a GitRun that prepends `-c core.hooksPath=/dev/null` to every git
+ * invocation so that no hook wired into the project repo's .git can fire
+ * during orchestrator operations (fetch, checkout, reset, push, branch) (#147).
+ *
+ * Accepts an optional exec seam for unit testing; defaults to the real sh.
+ */
+export const noHooksGitRun = (cwd: string, exec?: GitExec): GitRun => {
+  const run: GitExec = exec ?? ((file, args, opts) => sh(file, args, opts));
+  return (args) => run("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd });
+};
+
 /** Lift a Promise-returning shell seam into a typed Effect. */
 export const shell = (exec: ShellExec, file: string, args: string[]) =>
   Effect.tryPromise({
