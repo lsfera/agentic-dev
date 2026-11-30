@@ -50,7 +50,7 @@ const FORCE_OAUTH_ENV = { ANTHROPIC_API_KEY: "" };
 /** Standard Schema-compatible validator for the reviewer's structured output. */
 const reviewOutputSchema = {
   "~standard": {
-    validate(value: unknown): { value: ReviewOutput } | { issues: unknown[] } {
+    validate(value: unknown): { value: ReviewOutput } | { issues: { message: string }[] } {
       if (!value || typeof value !== "object") {
         return { issues: [{ message: "expected an object" }] };
       }
@@ -67,6 +67,7 @@ const reviewOutputSchema = {
       return { value: value as ReviewOutput };
     },
     version: 1,
+    vendor: "agentic-dev",
   },
 } as const;
 
