@@ -1,14 +1,18 @@
 /**
- * ReviewerAdapter — runs a read-only reviewer sandbox on a PR branch and
- * returns a structured verdict. Uses a two-pass produce→extract pattern:
+ * ReviewerAdapter — runs the reviewer in a secret-free inner sandbox on the PR
+ * branch and returns a structured verdict. Uses a two-pass produce→extract
+ * pattern (ADR-0030):
  *
  *   Pass 1 (prompt.md): the agent reads the diff + ADRs + acceptance criteria
  *             and forms a free-form review.
  *   Pass 2 (extraction.md): the same session is resumed; the agent's only job
  *             is to emit a structured <output> block with the verdict JSON.
  *
- * The reviewer runs in noSandbox() — it reads the branch via `git diff` and
- * `gh`, but never pushes or commits.
+ * The reviewer runs in a docker() inner sandbox (ADR-0030), identical to the
+ * agent sandbox but with a minimal env: only ANTHROPIC_API_KEY="" (force OAuth)
+ * and, when headroom is active, ANTHROPIC_BASE_URL. No GH_TOKEN, GITHUB_TOKEN,
+ * SSH_AUTH_SOCK, docker.sock or ssh-agent socket reach the reviewer. A
+ * pre-commit git hook installed in onSandboxReady ensures commits are disabled.
  *
  * Fail-safe: any exception (timeout, missing tag, schema failure) is caught and
  * returns `null`, which the orchestrator maps to "changes-requested" via
@@ -17,35 +21,15 @@
  * Prior art: mattpocock/sandcastle agent-workflows/review/ pattern (ADR-0020).
  */
 import { Effect } from "effect";
-import { run, claudeCode, Output, StructuredOutputError } from "@ai-hero/sandcastle";
-import { noSandbox } from "@ai-hero/sandcastle/sandboxes/no-sandbox";
+import { run, claudeCode, Output, StructuredOutputError, type RunResult, type SandboxHooks, type BranchStrategy } from "@ai-hero/sandcastle";
+import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { dirname, join } from "node:path";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { reviewVerdict, type ReviewOutput, type ReviewVerdict } from "./reduce.ts";
-import { getCompressionCallback } from "./context-compressor.ts";
+import { getCompressionCallback, isCompressionActive } from "./context-compressor.ts";
 
 const _dir = dirname(fileURLToPath(import.meta.url));
-
-/**
- * Force Claude Code to authenticate via CLAUDE_CODE_OAUTH_TOKEN (subscription,
- * ADR-0003) instead of ANTHROPIC_API_KEY (pay-as-you-go). The reviewer runs via
- * noSandbox() + sandcastle's top-level run(), which inherits the devcontainer's
- * own process env — that env carries ANTHROPIC_API_KEY (ADR-0018 cockpit
- * passthrough; also needed by the headroom proxy's own compress() calls, see
- * ADR-0023) alongside CLAUDE_CODE_OAUTH_TOKEN (from .sandcastle/.env, resolved
- * separately by sandcastle for agent auth). Claude Code prefers an explicit API
- * key over the subscription token whenever both are present, so every review
- * silently authenticated against the API key instead — and failed outright
- * ("Credit balance is too low") once that key's balance ran out, masked by an
- * unrelated "workspace not trusted" warning that always prints alongside it.
- * Live-verified: clearing the key here (empty string, not omitting it — Claude
- * Code only falls back to OAuth when the var is unset/empty) restores the
- * working OAuth path. Confirmed this works on the top-level run() path (unlike
- * SandboxRunner's createSandbox()+.run() path, where AgentProvider.env is
- * silently ignored entirely — see sandbox-runner.ts's `sandboxEnv` field).
- */
-const FORCE_OAUTH_ENV = { ANTHROPIC_API_KEY: "" };
 
 /** Standard Schema-compatible validator for the reviewer's structured output. */
 const reviewOutputSchema = {
@@ -78,6 +62,14 @@ export interface ReviewerOptions {
   readonly cwd?: string;
   /** Base branch the PR was cut from (used in the diff command). */
   readonly baseBranch?: string;
+  /** Inner sandbox image (default: sandcastle:local). Same image as agent sandboxes. */
+  readonly imageName?: string;
+  /** Docker network for the sandbox (MTU-corrected, ADR-0013). */
+  readonly network?: string;
+  /** UID baked into the inner image (default: 1000). */
+  readonly containerUid?: number;
+  /** GID baked into the inner image (default: 1000). */
+  readonly containerGid?: number;
 }
 
 export interface ReviewInput {
@@ -153,6 +145,70 @@ export interface ReviewerPassTwoConfig {
 }
 
 /**
+ * Resolved docker sandbox configuration for the reviewer — image, env, hooks.
+ * Returned by buildReviewerSandboxConfig; consumed by ReviewerAdapter.review().
+ */
+export interface ReviewerSandboxConfig {
+  readonly imageName: string;
+  readonly containerUid: number;
+  readonly containerGid: number;
+  readonly network?: string;
+  /**
+   * Env passed to the inner container via docker -e flags (ADR-0030).
+   * Contains ANTHROPIC_API_KEY="" to force Claude Code to use
+   * CLAUDE_CODE_OAUTH_TOKEN (sandcastle injects it from .sandcastle/.env).
+   * No GH_TOKEN, GITHUB_TOKEN, SSH_AUTH_SOCK — those must never reach the
+   * reviewer (AC-10).
+   */
+  readonly sandboxEnv: Record<string, string>;
+  /**
+   * Hooks run inside the sandbox immediately after it boots, before the agent
+   * runs (ADR-0030). Installs a git pre-commit hook that rejects all commits,
+   * enforcing read-only semantics inside the reviewer sandbox (AC-9).
+   */
+  readonly onSandboxReady: ReadonlyArray<{ readonly command: string }>;
+}
+
+/**
+ * Pure function: resolve ReviewerOptions to the docker sandbox configuration
+ * for the reviewer. No I/O. Mirrors buildTierInput in sandbox-runner.ts; the
+ * caller wires these values into docker()/hooks before calling run().
+ */
+export function buildReviewerSandboxConfig(opts: ReviewerOptions): ReviewerSandboxConfig {
+  return {
+    imageName: opts.imageName ?? "sandcastle:local",
+    containerUid: opts.containerUid ?? 1000,
+    containerGid: opts.containerGid ?? 1000,
+    network: opts.network,
+    sandboxEnv: {
+      // Force Claude Code to authenticate via CLAUDE_CODE_OAUTH_TOKEN (AC-10,
+      // ADR-0030, ADR-0003). Sandcastle injects CLAUDE_CODE_OAUTH_TOKEN from
+      // .sandcastle/.env automatically; setting ANTHROPIC_API_KEY to empty
+      // string prevents it from shadowing the OAuth token (same reasoning as
+      // the former FORCE_OAUTH_ENV in noSandbox() mode — see ADR-0030).
+      ANTHROPIC_API_KEY: "",
+      // Route Claude Code API calls through the headroom proxy when active
+      // (same as agent sandboxes — see buildTierInput in sandbox-runner.ts).
+      ...(isCompressionActive() ? { ANTHROPIC_BASE_URL: "http://host.docker.internal:8787" } : {}),
+    },
+    onSandboxReady: [
+      {
+        // Install a git pre-commit hook that rejects all commits (AC-9,
+        // ADR-0030). The hooks directory lives outside the workspace so the
+        // host-visible worktree files are untouched; git config core.hooksPath
+        // points git at this private directory for the lifetime of the sandbox.
+        command:
+          "mkdir -p /home/agent/.git-reviewer-hooks && " +
+          "printf '#!/bin/sh\\necho \"reviewer sandbox: commits disabled\" >&2\\nexit 1\\n' " +
+          "> /home/agent/.git-reviewer-hooks/pre-commit && " +
+          "chmod +x /home/agent/.git-reviewer-hooks/pre-commit && " +
+          "git -C /home/agent/workspace config core.hooksPath /home/agent/.git-reviewer-hooks",
+      },
+    ],
+  };
+}
+
+/**
  * Pure function: resolve ReviewerOptions + ReviewInput to the produce-pass
  * run options — no Docker, no network. Mirrors buildAgentInput in
  * sandbox-runner.ts; the caller wires in agent/sandbox/cwd before calling run().
@@ -209,7 +265,22 @@ export class ReviewerAdapter {
     const passOneConfig = buildReviewerPassOneConfig(this.opts, input);
     const passTwoConfig = buildReviewerPassTwoConfig(input);
     const compression = getCompressionCallback();
-    const agent = () => claudeCode(model, { permissionMode: "auto", env: FORCE_OAUTH_ENV });
+    const sandboxConfig = buildReviewerSandboxConfig(this.opts);
+
+    // The reviewer uses the same inner sandbox image as the agent, but with a
+    // minimal env: no GH_TOKEN, GITHUB_TOKEN, SSH_AUTH_SOCK, docker.sock or
+    // ssh-agent socket (ADR-0030, AC-10). branchStrategy checks out the
+    // existing PR branch; a pre-commit hook rejects commits (AC-9).
+    const sandboxProvider = () => docker({
+      imageName: sandboxConfig.imageName,
+      containerUid: sandboxConfig.containerUid,
+      containerGid: sandboxConfig.containerGid,
+      ...(sandboxConfig.network ? { network: sandboxConfig.network } : {}),
+      env: sandboxConfig.sandboxEnv,
+    });
+    const readonlyHooks: SandboxHooks = { sandbox: { onSandboxReady: sandboxConfig.onSandboxReady } };
+    const branchStrategy: BranchStrategy = { type: "branch", branch: input.branch };
+    const agent = () => claudeCode(model, { permissionMode: "auto" });
     const outputSpec = () => Output.object({ tag: "output", schema: reviewOutputSchema });
 
     /** Fill a prompt template's {{KEY}} args, then compress it. */
@@ -229,8 +300,10 @@ export class ReviewerAdapter {
         return yield* Effect.tryPromise(() =>
           run({
             agent: agent(),
-            sandbox: noSandbox(),
+            sandbox: sandboxProvider(),
             cwd,
+            branchStrategy,
+            hooks: readonlyHooks,
             prompt,
             name: passOneConfig.name,
             maxIterations: passOneConfig.maxIterations,
@@ -238,12 +311,22 @@ export class ReviewerAdapter {
         );
       }
       return yield* Effect.tryPromise(() =>
-        run({ agent: agent(), sandbox: noSandbox(), cwd, ...passOneConfig }),
+        run({
+          agent: agent(),
+          sandbox: sandboxProvider(),
+          cwd,
+          branchStrategy,
+          hooks: readonlyHooks,
+          promptFile: passOneConfig.promptFile,
+          promptArgs: passOneConfig.promptArgs,
+          name: passOneConfig.name,
+          maxIterations: passOneConfig.maxIterations,
+        }),
       );
     });
 
     // Pass 2: extract — resume the session and ask for the structured output block.
-    const passTwo = (reviewResult: Effect.Success<typeof passOne>) =>
+    const passTwo = (reviewResult: RunResult) =>
       Effect.gen(function* () {
         if (!reviewResult.resume) {
           console.warn(`[reviewer] resume not available after pass-1 for #${input.issueNumber} — using fresh run for extraction`);
@@ -253,23 +336,34 @@ export class ReviewerAdapter {
               const prompt = yield* compressTemplate(passTwoConfig.promptFile);
               return yield* Effect.tryPromise(() =>
                 reviewResult.resume
-                  ? reviewResult.resume(prompt, { output: outputSpec(), cwd })
-                  : run({ agent: agent(), sandbox: noSandbox(), cwd, prompt, output: outputSpec(), name: passTwoConfig.name }),
+                  ? reviewResult.resume(prompt, { output: outputSpec(), cwd, hooks: readonlyHooks })
+                  : run({
+                      agent: agent(),
+                      sandbox: sandboxProvider(),
+                      cwd,
+                      branchStrategy,
+                      hooks: readonlyHooks,
+                      prompt,
+                      output: outputSpec(),
+                      name: passTwoConfig.name,
+                    }),
               );
             })
           : yield* Effect.tryPromise(async () =>
               reviewResult.resume
-                ? reviewResult.resume(await loadPromptFile(passTwoConfig.promptFile), { output: outputSpec(), cwd })
+                ? reviewResult.resume(await loadPromptFile(passTwoConfig.promptFile), { output: outputSpec(), cwd, hooks: readonlyHooks })
                 : run({
                     agent: agent(),
-                    sandbox: noSandbox(),
+                    sandbox: sandboxProvider(),
                     cwd,
+                    branchStrategy,
+                    hooks: readonlyHooks,
                     promptFile: passTwoConfig.promptFile,
                     output: outputSpec(),
                     name: passTwoConfig.name,
                   }),
             );
-        return (extractResult as typeof extractResult & { output: ReviewOutput }).output;
+        return (extractResult as RunResult & { output: ReviewOutput }).output;
       });
 
     return passOne.pipe(

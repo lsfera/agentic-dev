@@ -175,6 +175,13 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     model: process.env.AGENTIC_MODEL,
     cwd: repoRoot,
     baseBranch: base,
+    // Run the reviewer in an inner sandbox with the same image + network as the
+    // agent sandboxes (ADR-0030). The sandbox env is filtered to CLAUDE_CODE_OAUTH_TOKEN
+    // only — no GH_TOKEN, GITHUB_TOKEN, SSH_AUTH_SOCK, docker.sock (AC-10).
+    imageName: process.env.SANDCASTLE_IMAGE,
+    network,
+    containerUid,
+    containerGid,
   });
 
   // In-process scheduling state. Plain mutable structures on purpose: the
