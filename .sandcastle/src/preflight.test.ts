@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Effect } from "effect";
-import { assessProtection, checkBranchProtection, protectionAction } from "./preflight.ts";
+import {
+  assessProtection, checkBranchProtection, protectionAction, assessHeadroom, checkHeadroom,
+} from "./preflight.ts";
 
 test("classic protection with contexts is ok", () => {
   const v = assessProtection({ classic: { required_status_checks: { contexts: ["ci"], checks: [] } }, rules: [] });
@@ -48,4 +50,42 @@ test("checkBranchProtection queries both endpoints and tolerates gh failure", as
   const v = await Effect.runPromise(checkBranchProtection(exec, "main", "o/r"));
   assert.equal(v.ok, true);
   assert.deepEqual(calls.map((c) => c[1]), ["repos/o/r/branches/main/protection", "repos/o/r/rules/branches/main"]);
+});
+
+// --- headroom (ADR-0023 addendum 2026-11-30) ---
+
+test("assessHeadroom: off/unset needs no proxy", () => {
+  assert.equal(assessHeadroom(undefined, null).action, "ok");
+  assert.equal(assessHeadroom("off", null).action, "ok");
+});
+
+test("assessHeadroom: an unknown mode refuses to start", () => {
+  const v = assessHeadroom("optimize", null);
+  assert.equal(v.action, "refuse");
+  assert.match(v.reason, /optimize/);
+});
+
+test("assessHeadroom: valid mode with reachable proxy is ok", () => {
+  assert.equal(assessHeadroom("conservative", true).action, "ok");
+});
+
+test("assessHeadroom: valid mode with unreachable proxy disables compression (fail-open)", () => {
+  const v = assessHeadroom("aggressive", false);
+  assert.equal(v.action, "disable");
+  assert.match(v.reason, /unreachable/);
+});
+
+test("checkHeadroom probes only when a valid compressing mode is set", async () => {
+  const probed: string[] = [];
+  const probe = async (url: string) => { probed.push(url); return false; };
+  assert.equal((await Effect.runPromise(checkHeadroom(undefined, probe))).action, "ok");
+  assert.equal((await Effect.runPromise(checkHeadroom("optimize", probe))).action, "refuse");
+  assert.deepEqual(probed, []);
+  assert.equal((await Effect.runPromise(checkHeadroom("conservative", probe, "http://x:1"))).action, "disable");
+  assert.deepEqual(probed, ["http://x:1"]);
+});
+
+test("checkHeadroom treats a throwing probe as unreachable", async () => {
+  const probe = async () => { throw new Error("boom"); };
+  assert.equal((await Effect.runPromise(checkHeadroom("conservative", probe))).action, "disable");
 });

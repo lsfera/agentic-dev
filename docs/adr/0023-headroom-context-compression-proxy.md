@@ -48,3 +48,20 @@ Both the **Credentials** design bullet and the **"Unverified: OAuth-through-prox
 **Why this drifted silently:** the compose file pins `ghcr.io/chopratejas/headroom:latest` rather than a version tag, so the proxy's behavior can (and did) change out from under this ADR's assumptions without anyone noticing. Consider pinning to a specific version tag to make future behavior changes an explicit, reviewable bump rather than a silent one.
 
 **Not re-verified by this addendum:** whether compression itself (not just auth) reliably fires on real multi-turn agent sessions in `SUBSCRIPTION` mode — the live test above used single-shot requests with synthetic content that didn't trigger the compressors (`0` requests compressed in `/stats`, matching the "no compressible content" bucket). The auth question this ADR flagged as unverified is now verified; the compression-effectiveness question from issue #100 is a separate, already-documented finding (see that issue and the `headroom-compression-investigation` memory).
+
+## Addendum (2026-11-30): the proxy path does not fail open; startup preflight added
+
+The **"Silent no-op on misconfiguration"** consequence above holds only for the one-shot `compress()` call in the outer devcontainer. The inner-sandbox path fails hard. `sandbox-runner.ts` sets `ANTHROPIC_BASE_URL=http://host.docker.internal:8787` on the sandbox container. When no proxy is listening, Claude Code's first API call gets `ConnectionRefused`, the agent exits 1, and the attempt counts against the issue's persistent retry budget (#76). One run can exhaust every claimed issue's budget.
+
+Observed live: `HEADROOM_MODE=optimize` (not a valid mode) in `.devcontainer/.env`, with the `headroom` profile not started. `getHeadroomMode()` cast any value to a mode and only `"off"` disabled compression, so the typo turned proxy routing on.
+
+Changes:
+
+- `parseHeadroomMode` validates `HEADROOM_MODE` against `off | conservative | aggressive`. `getHeadroomMode()` resolves an invalid value to `off`, so a typo can never route sandboxes at a proxy.
+- Startup preflight (`checkHeadroom` in `preflight.ts`, called from `main.ts` for `/afk` and `/hitl`):
+  - an invalid mode refuses to start, naming the valid values;
+  - a valid compressing mode probes `http://host.docker.internal:8787/stats` (any HTTP response counts as reachable, 3 s timeout); if unreachable, the run warns and continues with compression **off**. This makes the proxy path fail open, as this ADR originally intended.
+
+The probe runs from the outer devcontainer, which reaches `host.docker.internal` the same way the sandboxes do on Docker Desktop. On a Linux host without that alias the probe reports unreachable and compression is disabled. That's the safe direction.
+
+The **Injection point** bullet is also out of date: the base URL is set through the `docker()` provider's `sandboxEnv`, not `claudeCode()`'s `env`, because sandcastle discards the agent provider's env on the `createSandbox()` + `.run()` path (see the comment in `sandbox-runner.ts`).

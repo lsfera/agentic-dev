@@ -27,7 +27,7 @@ import { createSandbox, claudeCode, opencode, type AgentProvider, type PromptArg
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { dirname, join } from "node:path";
 import { readFile } from "node:fs/promises";
-import { getCompressionCallback, isCompressionActive } from "./context-compressor.ts";
+import { getCompressionCallback, isCompressionActive, HEADROOM_SANDBOX_URL } from "./context-compressor.ts";
 import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
 import { retryEffect } from "./retry.ts";
@@ -273,7 +273,7 @@ function buildTierInput(
     imageName: opts.imageName ?? "sandcastle:local",
     network: opts.network,
     sandboxEnv: isCompressionActive()
-      ? { ANTHROPIC_BASE_URL: "http://host.docker.internal:8787" }
+      ? { ANTHROPIC_BASE_URL: HEADROOM_SANDBOX_URL }
       : undefined,
     promptFile: join(_dir, "..", "prompts", "prompt-claude.md"),
     promptArgs,
