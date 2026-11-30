@@ -6,6 +6,7 @@
  */
 import { Effect } from "effect";
 import type { ShellExec } from "./infra.ts";
+import { HEADROOM_SANDBOX_URL, parseHeadroomMode } from "./context-compressor.ts";
 
 export interface ProtectionInput {
   /** JSON of GET /branches/:b/protection, or null if 404 / unreadable. */
@@ -71,3 +72,51 @@ export function protectionAction(
   if (verdict.ok) return "ok";
   return strict ? "refuse" : "warn";
 }
+
+// --- headroom (ADR-0023 addendum 2026-11-30) ---------------------------------
+// With HEADROOM_MODE on, every claude-tier sandbox sends its API traffic to the
+// proxy. If the proxy isn't listening, each sandbox dies with ConnectionRefused
+// and burns its persistent retry budget, so this is checked once at startup.
+
+export type HeadroomVerdict =
+  | { readonly action: "ok"; readonly reason: string }
+  | { readonly action: "disable"; readonly reason: string }
+  | { readonly action: "refuse"; readonly reason: string };
+
+/**
+ * Pure: decide what to do with the configured mode. `reachable` is the proxy
+ * probe result, or null when no probe was made (mode off or invalid).
+ */
+export function assessHeadroom(raw: string | undefined, reachable: boolean | null): HeadroomVerdict {
+  const parsed = parseHeadroomMode(raw);
+  if (!parsed.ok) return { action: "refuse", reason: parsed.error };
+  if (parsed.mode === "off") return { action: "ok", reason: "compression off" };
+  if (reachable) return { action: "ok", reason: `compression ${parsed.mode}, proxy reachable` };
+  return {
+    action: "disable",
+    reason: `HEADROOM_MODE=${parsed.mode} but the headroom proxy at ${HEADROOM_SANDBOX_URL} is unreachable`,
+  };
+}
+
+/** Is anything listening at `url`? Any HTTP response counts; errors/timeouts don't. */
+export const probeHttp = async (url: string): Promise<boolean> => {
+  try {
+    await fetch(`${url}/stats`, { signal: AbortSignal.timeout(3000) });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Validate HEADROOM_MODE and, when it compresses, probe the proxy. Never fails. */
+export const checkHeadroom = (
+  raw: string | undefined,
+  probe: (url: string) => Promise<boolean> = probeHttp,
+  url: string = HEADROOM_SANDBOX_URL,
+): Effect.Effect<HeadroomVerdict> =>
+  Effect.gen(function* () {
+    const parsed = parseHeadroomMode(raw);
+    if (!parsed.ok || parsed.mode === "off") return assessHeadroom(raw, null);
+    const reachable = yield* Effect.tryPromise(() => probe(url)).pipe(Effect.orElseSucceed(() => false));
+    return assessHeadroom(raw, reachable);
+  });

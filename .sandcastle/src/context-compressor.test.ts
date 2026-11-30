@@ -12,6 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   getHeadroomMode,
+  parseHeadroomMode,
   getCompressionCallback,
   isCompressionActive,
 } from "./context-compressor.ts";
@@ -58,6 +59,34 @@ test("getHeadroomMode returns 'aggressive' when HEADROOM_MODE=aggressive", () =>
   withMode("aggressive", () => {
     assert.equal(getHeadroomMode(), "aggressive");
   });
+});
+
+test("getHeadroomMode treats an unknown value as 'off' (never routes on a typo)", () => {
+  withMode("optimize", () => {
+    assert.equal(getHeadroomMode(), "off");
+    assert.equal(isCompressionActive(), false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// parseHeadroomMode
+// ---------------------------------------------------------------------------
+
+test("parseHeadroomMode accepts unset/empty as off", () => {
+  assert.deepEqual(parseHeadroomMode(undefined), { ok: true, mode: "off" });
+  assert.deepEqual(parseHeadroomMode(""), { ok: true, mode: "off" });
+});
+
+test("parseHeadroomMode accepts every documented mode", () => {
+  for (const m of ["off", "conservative", "aggressive"] as const) {
+    assert.deepEqual(parseHeadroomMode(m), { ok: true, mode: m });
+  }
+});
+
+test("parseHeadroomMode rejects an unknown value and names the valid ones", () => {
+  const r = parseHeadroomMode("optimize");
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.match(r.error, /optimize.*off, conservative, aggressive/);
 });
 
 // ---------------------------------------------------------------------------

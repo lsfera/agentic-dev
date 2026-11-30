@@ -55,7 +55,7 @@ import {
 } from "./infra.ts";
 import { startSmeeListener } from "./webhook.ts";
 import { countPriorFailures, attemptFailedComment, exhaustedComment } from "./attempts.ts";
-import { checkBranchProtection, protectionAction } from "./preflight.ts";
+import { checkBranchProtection, checkHeadroom, protectionAction } from "./preflight.ts";
 import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency } from "./env.ts";
 
 // Public, test-facing surface — implementations moved to env.ts / infra.ts / webhook.ts.
@@ -110,6 +110,22 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   // Ensure the durable lifecycle labels exist (ADR-0021). Best-effort — a failure
   // does not block the run; labels are only missing on first run or if deleted.
   yield* ensureLifecycleLabels(repo);
+
+  // Headroom (ADR-0023): an invalid HEADROOM_MODE refuses to start; a valid
+  // one with no proxy listening falls back to uncompressed runs instead of
+  // failing every claude-tier sandbox with ConnectionRefused.
+  const headroom = yield* checkHeadroom(process.env.HEADROOM_MODE);
+  if (headroom.action === "refuse") {
+    console.error(`[${mode}] ${headroom.reason}. Fix it in .devcontainer/.env or the environment.`);
+    process.exit(1);
+  }
+  if (headroom.action === "disable") {
+    console.warn(
+      `[${mode}] WARNING: ${headroom.reason}. Running without compression. ` +
+        `Start it with \`docker compose --profile headroom up -d headroom\`.`,
+    );
+    process.env.HEADROOM_MODE = "off";
+  }
 
   // /afk auto-merges on green CI (ADR-0020), so CI must actually gate. Warn when
   // the base branch has no required status checks; refuse to start with
