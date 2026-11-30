@@ -30,6 +30,7 @@ Records that were fully absorbed by a successor are removed (history is in git):
 | [0022](0022-cross-run-agent-memory.md) | Cross-run agent memory | Accepted. |
 | [0028](0028-effect-4-orchestrator.md) | The orchestrator is built on Effect 4 | Accepted. Supersedes the async/await style of ADR-0005/0019. |
 | [0029](0029-upstream-skills-via-claude-plugin.md) | Install upstream skills as a Claude Code plugin, not a build-time clone | Accepted. Supersedes the skills half of ADR-0017. |
+| [0030](0030-reviewer-in-inner-sandbox.md) | Run the reviewer in a secret-free inner sandbox | Accepted. |
 
 ## Devcontainer and images
 
