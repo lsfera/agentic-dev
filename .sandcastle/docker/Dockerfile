@@ -1,4 +1,4 @@
-FROM node:26-bookworm
+FROM node:26-bookworm@sha256:893ea48106e988a5f91e69629d6472600daa9d0494adf7db87eb0b886ce82255
 
 # Lean inner image (ADR-0002): git for the agent's checkout + commit work, and
 # curl only to install the Claude Code CLI below. No `gh` and no SSH mount in
@@ -33,7 +33,9 @@ RUN groupmod -o -g $AGENT_GID node && usermod -o -u $AGENT_UID -g $AGENT_GID -d 
 USER ${AGENT_UID}:${AGENT_GID}
 
 # Claude Code CLI — the agent the orchestrator drives via claudeCode().
-RUN curl -fsSL https://claude.ai/install.sh | bash
+# --prefix keeps the install inside the agent's home dir so we don't need
+# a root→non-root privilege flip mid-layer. Bump deliberately + re-verify.
+RUN npm install -g --prefix /home/agent/.local @anthropic-ai/claude-code@2.1.332
 ENV PATH="/home/agent/.local/bin:$PATH"
 
 WORKDIR /home/agent
