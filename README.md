@@ -62,7 +62,7 @@ There are two ways to drive the workflow; both use the same slash commands, and 
 
 - **GitHub issues are the durable state.** The container is disposable; progress lives in issues, not in local files.
 - **The image bakes the workflow in.** The published devcontainer installs the slash commands → `~/.claude/commands` and engineering-discipline skills plugin ([ADR-0017](docs/adr/0017-bake-workflow-commands-and-upstream-skills.md)). This is what cockpit mode relies on; host-driven mode uses the workspace `.claude/commands` and needs the docker MCP wiring (see [Sandbox wiring](#sandbox-wiring)).
-- **Terminology** (see [CONTEXT.md](CONTEXT.md)): the *outer devcontainer* is where you and the orchestrator work; an *agentic sandbox* is a disposable inner container per unit of work. Below, "sandbox" without qualification means the outer devcontainer when talking about `/exec`/`up.sh`, and the inner container under [Inner sandbox images](#inner-sandbox-images).
+- **Terminology** (see [GLOSSARY.md](GLOSSARY.md)): the *outer devcontainer* is where you and the orchestrator work; an *agentic sandbox* is a disposable inner container per unit of work. Below, "sandbox" without qualification means the outer devcontainer when talking about `/exec`/`up.sh`, and the inner container under [Inner sandbox images](#inner-sandbox-images).
 
 ## Cockpit mode
 
@@ -410,7 +410,7 @@ From `.sandcastle/`: `npm test` (all `src/**/*.test.ts`; the Docker integration 
 |-----|---------|
 | [docs/architecture.md](docs/architecture.md) | Current-state design in one page |
 | [docs/adr/](docs/adr/README.md) | Decision records (index with status) |
-| [CONTEXT.md](CONTEXT.md) | Glossary / ubiquitous language |
+| [GLOSSARY.md](GLOSSARY.md) | Glossary / ubiquitous language |
 | [CLAUDE.md](CLAUDE.md) | Operating contract for the agent |
 | [docs/prd.md](docs/prd.md) | Product requirements for this repo |
 | [examples/](examples/) | Ready-made configurations |

@@ -2,7 +2,7 @@
 
 The single description of how agentic-dev works **today**. Decisions and their
 rationale live in [`docs/adr/`](adr/README.md); this page states the result and links
-the ADR behind each point. Terms are defined in [CONTEXT.md](../CONTEXT.md); setup and
+the ADR behind each point. Terms are defined in [GLOSSARY.md](../GLOSSARY.md); setup and
 usage are in the [README](../README.md); the agent operating contract is
 [CLAUDE.md](../CLAUDE.md).
 

@@ -149,3 +149,17 @@ adds dependencies on its own.
 **Cockpit mode:** the published image bakes a global `~/.claude/settings.json` that
 pre-allows `gh`, `git`, `afk`, and `hitl` (installed by `claude-persist-setup`). A
 workspace `.claude/settings.local.json` overrides it as usual.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues for `lsfera/agentic-dev`, accessed via `gh`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`); `ready-for-agent` doubles as the orchestrator pickup label. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
