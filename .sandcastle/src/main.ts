@@ -50,6 +50,7 @@ export { SANDBOX_LABEL };
 import {
   sh, causeOf, noteOf, orLog, ensureLifecycleLabels,
   resetAgentBranchEffect, refreshBaseEffect, sweepOrphanedSandboxesEffect, ensureSandboxNetworkEffect,
+  noHooksGitRun,
   SANDBOX_NETWORK,
   type ShellExec,
 } from "./infra.ts";
@@ -61,6 +62,7 @@ import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency 
 // Public, test-facing surface — implementations moved to env.ts / infra.ts / webhook.ts.
 export {
   resetAgentBranchEffect, refreshBaseEffect, sweepOrphanedSandboxesEffect, ensureSandboxNetworkEffect,
+  noHooksGitRun,
   SANDBOX_NETWORK, SANDBOX_MTU,
   resetAgentBranch, refreshBase, sweepOrphanedSandboxes, ensureSandboxNetwork,
 } from "./infra.ts";
@@ -612,12 +614,12 @@ const processIssue = (
     // current origin/<base>, not a stale local HEAD that would conflict at merge
     // time (#28). Runs before resetAgentBranch so the recreated branch is based
     // on fresh origin.
-    yield* refreshBaseEffect(base, (args) => sh("git", args, { cwd: repoRoot }));
+    yield* refreshBaseEffect(base, noHooksGitRun(repoRoot));
 
     // Delete any stale agent/issue-N branch (local + remote) left by a prior
     // failed/partial run, so sandcastle branches from the current base instead
     // of reusing a stale ref that would conflict at merge time (#23).
-    yield* resetAgentBranchEffect(n, (args) => sh("git", args, { cwd: repoRoot }));
+    yield* resetAgentBranchEffect(n, noHooksGitRun(repoRoot));
 
     // Retrieve cross-run memory (ADR-0022) — repo conventions and gotchas
     // surfaced by previous runs against this repo. Fails open to "no memory"
@@ -643,7 +645,7 @@ const processIssue = (
 
     // Orchestrator-side push (over the devcontainer's mounted SSH key) + PR.
     yield* Effect.tryPromise({
-      try: () => sh("git", ["push", "-u", "origin", outcome.branch], { cwd: repoRoot }),
+      try: () => noHooksGitRun(repoRoot)(["push", "-u", "origin", outcome.branch]),
       catch: (cause) => new ShellError({ command: `git push -u origin ${outcome.branch}`, cause }),
     });
     const shas = outcome.commits.map((c) => c.sha.slice(0, 7)).join(", ");
