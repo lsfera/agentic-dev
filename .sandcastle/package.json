@@ -8,7 +8,8 @@
     "start": "tsx src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test \"src/**/*.test.ts\"",
-    "test:integration": "SANDCASTLE_INTEGRATION=1 node --import tsx --test src/integration.test.ts"
+    "test:integration": "SANDCASTLE_INTEGRATION=1 node --import tsx --test src/integration.test.ts",
+    "test:e2e-injection": "AGENTIC_E2E_INJECTION=1 node --import tsx --test src/injection.e2e.test.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
