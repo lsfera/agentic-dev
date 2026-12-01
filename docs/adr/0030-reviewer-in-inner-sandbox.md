@@ -1,6 +1,8 @@
 # Run the reviewer in a secret-free inner sandbox
 
 **Status:** Accepted. Implements the M1 reviewer isolation requirement (AC-9 through AC-11).
+Revised 2026-12-01 (#172): the first version (#146) did not make the reviewer read-only and
+wrote to the host repo's git config; see "Revision" below.
 
 The reviewer originally ran in `noSandbox()` — directly inside the outer devcontainer
 process, inheriting its full environment including `GH_TOKEN`, `GITHUB_TOKEN`,
@@ -9,47 +11,66 @@ silently exfiltrate secrets, push commits, or escalate to the host Docker daemon
 
 ## Decision
 
-Move the reviewer into a docker() inner sandbox, identical in image and network to the
-agent sandboxes, but with a tightly filtered environment:
+Run the reviewer in a `docker()` inner sandbox (same image and network as the agent
+sandboxes) that never sees the host repo:
 
-- **Allowed env vars:** `ANTHROPIC_API_KEY=""` (forces OAuth over pay-as-you-go, same
-  reasoning as the former `FORCE_OAUTH_ENV`), plus `ANTHROPIC_BASE_URL` when headroom
-  mode is active. Sandcastle injects `CLAUDE_CODE_OAUTH_TOKEN` automatically from
-  `.sandcastle/.env` for Claude Code authentication.
-- **Absent env vars:** `GH_TOKEN`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK` — never passed to
-  the container via `-e` flags.
-- **Absent mounts:** no `/var/run/docker.sock`, no ssh-agent socket — not mounted.
-- **Read-only git:** an `onSandboxReady` hook installs a `pre-commit` git hook that
-  exits 1, preventing any commits inside the reviewer sandbox.
+- **Read-only snapshot, not a worktree.** Before each review the orchestrator makes a
+  throwaway clone of the PR branch (`review-snapshot.ts`): `git clone --no-hardlinks
+  --template= file://<repo>`, plus the host's `refs/remotes/origin/<base>` so the diff
+  base is current. The clone has its own `.git`. It is mounted **read-only** at
+  `/home/agent/review`, so writes, commits (even with `--no-verify`) and `git config`
+  all fail.
+- **Scratch cwd.** Sandcastle bind-mounts the run's `cwd` and its `.git` read-write, so
+  `cwd` is an empty scratch repo next to the snapshot (`branchStrategy: { type: "head" }`).
+  It never holds PR code and is discarded.
+- **Host-visible location.** Both live under `<repo>/.sandcastle/review/` (gitignored),
+  because sandboxes are docker-outside-of-docker siblings and bind-mount sources must be
+  host paths (ADR-0011). They are removed after the review (with retries, since the
+  container may still be releasing its mounts) and swept at orchestrator startup.
+- **Env:** exactly `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY=""` (forces OAuth,
+  ADR-0003). Sandcastle would normally load the token from `<cwd>/.sandcastle/.env`;
+  the scratch cwd has none, so the orchestrator resolves it the same way (file value,
+  else process env) and passes it explicitly.
+- **Absent:** `GH_TOKEN`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK`, `ANTHROPIC_BASE_URL`; no
+  docker socket and no ssh-agent socket mounts.
+- **No headroom proxy.** ADR-0023 keeps review data off the third-party proxy; the
+  reviewer is never routed through it, whatever `HEADROOM_MODE` says.
 
-The existing two-pass produce→extract pattern is preserved. The top-level sandcastle
-`run()` is called with `sandbox: docker(...)` and `branchStrategy: { type: "branch",
-branch }` (the existing PR branch) instead of `sandbox: noSandbox()`. Pass 2 resumes
-the captured session via `result.resume()`, which also uses the same docker sandbox.
-The structured output (`Output.object`) path is unchanged.
+The two-pass produce→extract pattern is unchanged: pass 2 resumes the captured session
+(`result.resume()`), in the same scratch cwd, against the same snapshot.
 
 The reviewer's sandbox options (`imageName`, `network`, `containerUid`, `containerGid`)
-are taken from the same environment variables that drive the agent sandboxes
-(`SANDCASTLE_IMAGE`, the network ensured by ADR-0013, `SANDCASTLE_CONTAINER_UID/GID`),
-so reviewer and agent always use the same image.
+come from the same settings as the agent sandboxes (`SANDCASTLE_IMAGE`, the ADR-0013
+network, `SANDCASTLE_CONTAINER_UID/GID`).
 
-A pure function `buildReviewerSandboxConfig()` returns the resolved sandbox config,
-mirroring `buildAgentInput()` in `sandbox-runner.ts`, so the security-critical env
-filtering is unit-tested without Docker.
+`buildReviewerSandboxConfig()` (pure, unit-tested) returns the env and mounts.
+`withReviewSandbox()` prepares the snapshot, builds the `run()` base and always removes
+the snapshot; the integration test drives it with a scripted probe agent to verify the
+isolation against real Docker (`npm run test:integration`).
 
 ## Consequences
 
-- The reviewer can no longer reach GitHub, the host Docker daemon, or SSH agent —
-  it can only call the Claude API via its OAuth token.
-- Any attempt to `git commit` inside the reviewer sandbox fails immediately with a clear
-  error message, enforcing the read-only contract.
-- Review round-trip time increases slightly: a docker sandbox starts and tears down twice
-  per review (once per pass). The overhead matches what the agent sandbox already pays.
-- The session-capture/resume mechanism (`claudeCode().sessionStorage`) works across the
-  two docker containers: pass-1 captures the session JSONL to the host, pass-2 restores
-  it into the new container. This requires `claudeCode()` to be the agent provider for
-  both passes (unchanged).
-- The former `FORCE_OAUTH_ENV = { ANTHROPIC_API_KEY: "" }` applied to `claudeCode()`'s
-  `env` option is replaced by the same value in `docker()`'s `env` — the per-process env
-  approach worked with `noSandbox()` but is silently ignored on the
-  `createSandbox()+.run()` path (see the existing comment in `sandbox-runner.ts`).
+- The reviewer can only call the Claude API with its OAuth token. It cannot reach
+  GitHub, the host Docker daemon, the ssh-agent, or the host repo's `.git`.
+- A review cannot change the host repo: its config, hooks, refs and working tree are
+  identical before and after (checked by the integration test).
+- Each review clones the repo once (local, file:// transfer). For this repo that is
+  well under a second; a very large repo would pay more.
+- Review round-trip time also includes a docker sandbox start per pass, as before.
+
+## Revision (2026-12-01, #172)
+
+The first version ran the reviewer on the PR branch with `branchStrategy: { type:
+"branch" }`, i.e. in a linked worktree whose `.git` points into the host repo's `.git`,
+which sandcastle mounts read-write. It enforced "read-only" with a `pre-commit` hook
+installed via `git -C /home/agent/workspace config core.hooksPath …`. That:
+
+- wrote `core.hooksPath` into the host repo's shared `.git/config` (a linked worktree
+  shares its config), which would have disabled every git hook on the host after the
+  first review;
+- blocked only `git commit`, which `--no-verify` bypasses, and left file writes and the
+  host `.git` writable;
+- routed the reviewer through the headroom proxy, contrary to ADR-0023.
+
+The reviewer only runs in `/afk`, and no `/afk` run happened with that version, so the
+host config was never changed (`git config --get core.hooksPath` was unset).

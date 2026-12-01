@@ -8,11 +8,14 @@
  *   Pass 2 (extraction.md): the same session is resumed; the agent's only job
  *             is to emit a structured <output> block with the verdict JSON.
  *
- * The reviewer runs in a docker() inner sandbox (ADR-0030), identical to the
- * agent sandbox but with a minimal env: only ANTHROPIC_API_KEY="" (force OAuth)
- * and, when headroom is active, ANTHROPIC_BASE_URL. No GH_TOKEN, GITHUB_TOKEN,
- * SSH_AUTH_SOCK, docker.sock or ssh-agent socket reach the reviewer. A
- * pre-commit git hook installed in onSandboxReady ensures commits are disabled.
+ * The reviewer runs in a docker() inner sandbox (ADR-0030) that never sees the
+ * host repo (#172). The orchestrator prepares a throwaway clone of the PR branch
+ * (review-snapshot.ts) and mounts it read-only at REVIEW_SANDBOX_DIR; sandcastle's
+ * cwd is an empty scratch repo. Writes and commits to the checkout fail, and
+ * nothing the reviewer does can reach the host repo's .git. The env holds only
+ * CLAUDE_CODE_OAUTH_TOKEN and ANTHROPIC_API_KEY="" (force OAuth). No GH_TOKEN,
+ * GITHUB_TOKEN, SSH_AUTH_SOCK, docker.sock or ssh-agent socket, and no headroom
+ * proxy (ADR-0023 keeps review data off it).
  *
  * Fail-safe: any exception (timeout, missing tag, schema failure) is caught and
  * returns `null`, which the orchestrator maps to "changes-requested" via
@@ -21,13 +24,16 @@
  * Prior art: mattpocock/sandcastle agent-workflows/review/ pattern (ADR-0020).
  */
 import { Effect } from "effect";
-import { run, claudeCode, Output, StructuredOutputError, type RunResult, type SandboxHooks, type BranchStrategy } from "@ai-hero/sandcastle";
+import { run, claudeCode, Output, StructuredOutputError, type RunResult, type BranchStrategy, type SandboxProvider } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { dirname, join } from "node:path";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { reviewVerdict, type ReviewOutput, type ReviewVerdict } from "./reduce.ts";
-import { getCompressionCallback, isCompressionActive } from "./context-compressor.ts";
+import { getCompressionCallback } from "./context-compressor.ts";
+import {
+  prepareReviewSnapshot, removeReviewSnapshot, resolveOauthToken, type ReviewSnapshot,
+} from "./review-snapshot.ts";
 
 const _dir = dirname(fileURLToPath(import.meta.url));
 
@@ -144,9 +150,12 @@ export interface ReviewerPassTwoConfig {
   readonly name: string;
 }
 
+/** Where the read-only PR checkout appears inside the reviewer sandbox. */
+export const REVIEW_SANDBOX_DIR = "/home/agent/review";
+
 /**
- * Resolved docker sandbox configuration for the reviewer — image, env, hooks.
- * Returned by buildReviewerSandboxConfig; consumed by ReviewerAdapter.review().
+ * Resolved docker sandbox configuration for the reviewer.
+ * Returned by buildReviewerSandboxConfig; consumed by reviewSandboxRunBase().
  */
 export interface ReviewerSandboxConfig {
   readonly imageName: string;
@@ -154,58 +163,90 @@ export interface ReviewerSandboxConfig {
   readonly containerGid: number;
   readonly network?: string;
   /**
-   * Env passed to the inner container via docker -e flags (ADR-0030).
-   * Contains ANTHROPIC_API_KEY="" to force Claude Code to use
-   * CLAUDE_CODE_OAUTH_TOKEN (sandcastle injects it from .sandcastle/.env).
-   * No GH_TOKEN, GITHUB_TOKEN, SSH_AUTH_SOCK — those must never reach the
-   * reviewer (AC-10).
+   * Env passed to the inner container via docker -e flags. Only the OAuth token
+   * and ANTHROPIC_API_KEY="" (so a pay-as-you-go key can't shadow OAuth, ADR-0003).
+   * No GH_TOKEN, GITHUB_TOKEN, SSH_AUTH_SOCK, and no ANTHROPIC_BASE_URL (AC-10).
    */
   readonly sandboxEnv: Record<string, string>;
-  /**
-   * Hooks run inside the sandbox immediately after it boots, before the agent
-   * runs (ADR-0030). Installs a git pre-commit hook that rejects all commits,
-   * enforcing read-only semantics inside the reviewer sandbox (AC-9).
-   */
-  readonly onSandboxReady: ReadonlyArray<{ readonly command: string }>;
+  /** The snapshot clone, mounted read-only (AC-9). The only extra mount. */
+  readonly mounts: ReadonlyArray<{ readonly hostPath: string; readonly sandboxPath: string; readonly readonly: true }>;
+}
+
+export interface ReviewerSandboxContext {
+  /** Host path of the snapshot clone (review-snapshot.ts). */
+  readonly repoDir: string;
+  /** CLAUDE_CODE_OAUTH_TOKEN for the reviewer, if configured. */
+  readonly oauthToken?: string;
 }
 
 /**
- * Pure function: resolve ReviewerOptions to the docker sandbox configuration
- * for the reviewer. No I/O. Mirrors buildTierInput in sandbox-runner.ts; the
- * caller wires these values into docker()/hooks before calling run().
+ * Pure function: resolve ReviewerOptions + snapshot context to the docker
+ * sandbox configuration for the reviewer. No I/O.
  */
-export function buildReviewerSandboxConfig(opts: ReviewerOptions): ReviewerSandboxConfig {
+export function buildReviewerSandboxConfig(opts: ReviewerOptions, ctx: ReviewerSandboxContext): ReviewerSandboxConfig {
   return {
     imageName: opts.imageName ?? "sandcastle:local",
     containerUid: opts.containerUid ?? 1000,
     containerGid: opts.containerGid ?? 1000,
     network: opts.network,
     sandboxEnv: {
-      // Force Claude Code to authenticate via CLAUDE_CODE_OAUTH_TOKEN (AC-10,
-      // ADR-0030, ADR-0003). Sandcastle injects CLAUDE_CODE_OAUTH_TOKEN from
-      // .sandcastle/.env automatically; setting ANTHROPIC_API_KEY to empty
-      // string prevents it from shadowing the OAuth token (same reasoning as
-      // the former FORCE_OAUTH_ENV in noSandbox() mode — see ADR-0030).
       ANTHROPIC_API_KEY: "",
-      // Route Claude Code API calls through the headroom proxy when active
-      // (same as agent sandboxes — see buildTierInput in sandbox-runner.ts).
-      ...(isCompressionActive() ? { ANTHROPIC_BASE_URL: "http://host.docker.internal:8787" } : {}),
+      ...(ctx.oauthToken ? { CLAUDE_CODE_OAUTH_TOKEN: ctx.oauthToken } : {}),
     },
-    onSandboxReady: [
-      {
-        // Install a git pre-commit hook that rejects all commits (AC-9,
-        // ADR-0030). The hooks directory lives outside the workspace so the
-        // host-visible worktree files are untouched; git config core.hooksPath
-        // points git at this private directory for the lifetime of the sandbox.
-        command:
-          "mkdir -p /home/agent/.git-reviewer-hooks && " +
-          "printf '#!/bin/sh\\necho \"reviewer sandbox: commits disabled\" >&2\\nexit 1\\n' " +
-          "> /home/agent/.git-reviewer-hooks/pre-commit && " +
-          "chmod +x /home/agent/.git-reviewer-hooks/pre-commit && " +
-          "git -C /home/agent/workspace config core.hooksPath /home/agent/.git-reviewer-hooks",
-      },
-    ],
+    mounts: [{ hostPath: ctx.repoDir, sandboxPath: REVIEW_SANDBOX_DIR, readonly: true }],
   };
+}
+
+/** The sandbox/cwd/branch part of every reviewer run() call. */
+export interface ReviewRunBase {
+  readonly sandbox: SandboxProvider;
+  readonly cwd: string;
+  readonly branchStrategy: BranchStrategy;
+}
+
+/** Build the run() base for a prepared snapshot: docker() + scratch cwd + head strategy. */
+export function reviewSandboxRunBase(opts: ReviewerOptions, snap: ReviewSnapshot, oauthToken?: string): ReviewRunBase {
+  const c = buildReviewerSandboxConfig(opts, { repoDir: snap.repoDir, oauthToken });
+  return {
+    sandbox: docker({
+      imageName: c.imageName,
+      containerUid: c.containerUid,
+      containerGid: c.containerGid,
+      ...(c.network ? { network: c.network } : {}),
+      env: c.sandboxEnv,
+      mounts: c.mounts,
+    }),
+    // sandcastle bind-mounts cwd (and its .git) read-write: point it at the
+    // empty scratch repo, never the host repo or the snapshot.
+    cwd: snap.workDir,
+    branchStrategy: { type: "head" },
+  };
+}
+
+/**
+ * Prepare a review snapshot for `input.branch`, run `use` with the run() base,
+ * and always remove the snapshot afterwards. Used by ReviewerAdapter and the
+ * integration test.
+ */
+export function withReviewSandbox<A, E>(
+  opts: ReviewerOptions,
+  input: Pick<ReviewInput, "branch" | "issueNumber">,
+  use: (base: ReviewRunBase) => Effect.Effect<A, E>,
+): Effect.Effect<A, E | unknown> {
+  const repoRoot = opts.cwd ?? process.cwd();
+  return Effect.acquireUseRelease(
+    Effect.tryPromise(async () => {
+      const snap = await prepareReviewSnapshot({
+        repoRoot,
+        branch: input.branch,
+        baseBranch: opts.baseBranch ?? "main",
+        name: `review-issue-${input.issueNumber}`,
+      });
+      return { snap, token: await resolveOauthToken(repoRoot) };
+    }),
+    ({ snap, token }) => use(reviewSandboxRunBase(opts, snap, token)),
+    ({ snap }) => Effect.promise(() => removeReviewSnapshot(snap)),
+  );
 }
 
 /**
@@ -226,6 +267,7 @@ export function buildReviewerPassOneConfig(
       ISSUE_BODY: input.issueBody || "(no body)",
       BRANCH: input.branch,
       BASE_BRANCH: baseBranch,
+      REVIEW_DIR: REVIEW_SANDBOX_DIR,
     },
     name: `review-issue-${input.issueNumber}`,
     maxIterations: 1,
@@ -261,25 +303,9 @@ export class ReviewerAdapter {
    */
   review(input: ReviewInput): Effect.Effect<ReviewOutput | null> {
     const model = this.opts.model ?? "claude-sonnet-4-6";
-    const cwd = this.opts.cwd;
     const passOneConfig = buildReviewerPassOneConfig(this.opts, input);
     const passTwoConfig = buildReviewerPassTwoConfig(input);
     const compression = getCompressionCallback();
-    const sandboxConfig = buildReviewerSandboxConfig(this.opts);
-
-    // The reviewer uses the same inner sandbox image as the agent, but with a
-    // minimal env: no GH_TOKEN, GITHUB_TOKEN, SSH_AUTH_SOCK, docker.sock or
-    // ssh-agent socket (ADR-0030, AC-10). branchStrategy checks out the
-    // existing PR branch; a pre-commit hook rejects commits (AC-9).
-    const sandboxProvider = () => docker({
-      imageName: sandboxConfig.imageName,
-      containerUid: sandboxConfig.containerUid,
-      containerGid: sandboxConfig.containerGid,
-      ...(sandboxConfig.network ? { network: sandboxConfig.network } : {}),
-      env: sandboxConfig.sandboxEnv,
-    });
-    const readonlyHooks: SandboxHooks = { sandbox: { onSandboxReady: sandboxConfig.onSandboxReady } };
-    const branchStrategy: BranchStrategy = { type: "branch", branch: input.branch };
     const agent = () => claudeCode(model, { permissionMode: "auto" });
     const outputSpec = () => Output.object({ tag: "output", schema: reviewOutputSchema });
 
@@ -293,100 +319,73 @@ export class ReviewerAdapter {
         return compression!(text);
       });
 
-    // Pass 1: produce — the reviewer reads the diff and forms a free-form review.
-    const passOne = Effect.gen(function* () {
-      if (compression) {
-        const prompt = yield* compressTemplate(passOneConfig.promptFile, passOneConfig.promptArgs);
+    const reviewIn = (base: ReviewRunBase) => {
+      // Pass 1: produce — the reviewer reads the diff and forms a free-form review.
+      const passOne = Effect.gen(function* () {
+        if (compression) {
+          const prompt = yield* compressTemplate(passOneConfig.promptFile, passOneConfig.promptArgs);
+          return yield* Effect.tryPromise(() =>
+            run({ agent: agent(), ...base, prompt, name: passOneConfig.name, maxIterations: passOneConfig.maxIterations }),
+          );
+        }
         return yield* Effect.tryPromise(() =>
           run({
             agent: agent(),
-            sandbox: sandboxProvider(),
-            cwd,
-            branchStrategy,
-            hooks: readonlyHooks,
-            prompt,
+            ...base,
+            promptFile: passOneConfig.promptFile,
+            promptArgs: passOneConfig.promptArgs,
             name: passOneConfig.name,
             maxIterations: passOneConfig.maxIterations,
           }),
         );
-      }
-      return yield* Effect.tryPromise(() =>
-        run({
-          agent: agent(),
-          sandbox: sandboxProvider(),
-          cwd,
-          branchStrategy,
-          hooks: readonlyHooks,
-          promptFile: passOneConfig.promptFile,
-          promptArgs: passOneConfig.promptArgs,
-          name: passOneConfig.name,
-          maxIterations: passOneConfig.maxIterations,
-        }),
-      );
-    });
-
-    // Pass 2: extract — resume the session and ask for the structured output block.
-    const passTwo = (reviewResult: RunResult) =>
-      Effect.gen(function* () {
-        if (!reviewResult.resume) {
-          console.warn(`[reviewer] resume not available after pass-1 for #${input.issueNumber} — using fresh run for extraction`);
-        }
-        const extractResult = compression
-          ? yield* Effect.gen(function* () {
-              const prompt = yield* compressTemplate(passTwoConfig.promptFile);
-              return yield* Effect.tryPromise(() =>
-                reviewResult.resume
-                  ? reviewResult.resume(prompt, { output: outputSpec(), cwd, hooks: readonlyHooks })
-                  : run({
-                      agent: agent(),
-                      sandbox: sandboxProvider(),
-                      cwd,
-                      branchStrategy,
-                      hooks: readonlyHooks,
-                      prompt,
-                      output: outputSpec(),
-                      name: passTwoConfig.name,
-                    }),
-              );
-            })
-          : yield* Effect.tryPromise(async () =>
-              reviewResult.resume
-                ? reviewResult.resume(await loadPromptFile(passTwoConfig.promptFile), { output: outputSpec(), cwd, hooks: readonlyHooks })
-                : run({
-                    agent: agent(),
-                    sandbox: sandboxProvider(),
-                    cwd,
-                    branchStrategy,
-                    hooks: readonlyHooks,
-                    promptFile: passTwoConfig.promptFile,
-                    output: outputSpec(),
-                    name: passTwoConfig.name,
-                  }),
-            );
-        return (extractResult as RunResult & { output: ReviewOutput }).output;
       });
 
-    return passOne.pipe(
-      Effect.catch((err) =>
-        Effect.sync(() => console.warn(`[reviewer] pass-1 (produce) failed for #${input.issueNumber}:`, err.cause ?? err)).pipe(
-          Effect.andThen(Effect.fail(null)),
-        ),
-      ),
-      Effect.flatMap((reviewResult) =>
-        passTwo(reviewResult).pipe(
-          Effect.catch((err) =>
-            Effect.sync(() => {
-              const cause = err.cause;
-              if (cause instanceof StructuredOutputError) {
-                console.warn(`[reviewer] structured output extraction failed for #${input.issueNumber}: ${cause.message}`);
-              } else {
-                console.warn(`[reviewer] pass-2 (extract) failed for #${input.issueNumber}:`, cause ?? err);
-              }
-            }).pipe(Effect.andThen(Effect.fail(null))),
+      // Pass 2: extract — resume the session and ask for the structured output block.
+      const passTwo = (reviewResult: RunResult) =>
+        Effect.gen(function* () {
+          if (!reviewResult.resume) {
+            console.warn(`[reviewer] resume not available after pass-1 for #${input.issueNumber} — using fresh run for extraction`);
+          }
+          const prompt = compression
+            ? yield* compressTemplate(passTwoConfig.promptFile)
+            : yield* Effect.tryPromise(() => loadPromptFile(passTwoConfig.promptFile));
+          const extractResult = yield* Effect.tryPromise(() =>
+            reviewResult.resume
+              ? reviewResult.resume(prompt, { output: outputSpec(), cwd: base.cwd })
+              : run({ agent: agent(), ...base, prompt, output: outputSpec(), name: passTwoConfig.name }),
+          );
+          return (extractResult as RunResult & { output: ReviewOutput }).output;
+        });
+
+      return passOne.pipe(
+        Effect.catch((err) =>
+          Effect.sync(() => console.warn(`[reviewer] pass-1 (produce) failed for #${input.issueNumber}:`, err.cause ?? err)).pipe(
+            Effect.andThen(Effect.fail(null)),
           ),
         ),
+        Effect.flatMap((reviewResult) =>
+          passTwo(reviewResult).pipe(
+            Effect.catch((err) =>
+              Effect.sync(() => {
+                const cause = err.cause;
+                if (cause instanceof StructuredOutputError) {
+                  console.warn(`[reviewer] structured output extraction failed for #${input.issueNumber}: ${cause.message}`);
+                } else {
+                  console.warn(`[reviewer] pass-2 (extract) failed for #${input.issueNumber}:`, cause ?? err);
+                }
+              }).pipe(Effect.andThen(Effect.fail(null))),
+            ),
+          ),
+        ),
+      );
+    };
+
+    return withReviewSandbox(this.opts, input, reviewIn).pipe(
+      Effect.catch((err) =>
+        Effect.sync(() => {
+          if (err !== null) console.warn(`[reviewer] could not prepare the review snapshot for #${input.issueNumber}:`, (err as { cause?: unknown })?.cause ?? err);
+        }).pipe(Effect.andThen(Effect.succeed(null))),
       ),
-      Effect.catch(() => Effect.succeed(null)),
     );
   }
 

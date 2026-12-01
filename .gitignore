@@ -9,6 +9,7 @@ ws/
 .sandcastle/orchestrator.env
 .sandcastle/logs/
 .sandcastle/worktrees/
+.sandcastle/review/
 
 # Local issue-tracker scratch files (docs/agents/issue-tracker.md)
 .scratch/
