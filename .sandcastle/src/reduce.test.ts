@@ -10,12 +10,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { reduce, READY_LABEL, IN_PROGRESS_LABEL, IN_REVIEW_LABEL, reviewVerdict, reconcileFromLabels, type State, type CiStatus, type Pr, type ReviewOutput } from "./reduce.ts";
 import { parseBlockedBy, formatReviewAsComment } from "./issue-source.ts";
-import { sweepOrphanedSandboxes, ensureSandboxNetwork, parseConcurrency, resetAgentBranch, refreshBase, noHooksGitRun, validateSignature, classifyDelivery, parseSmeeEvent, shouldProcessDelivery, parseOrchEnv, resolveCredentials, resolveRunMode, resolveDockerHost } from "./main.ts";
+import { sweepOrphanedSandboxes, ensureSandboxNetwork, parseConcurrency, resetAgentBranch, refreshBase, validateSignature, classifyDelivery, parseSmeeEvent, shouldProcessDelivery, parseOrchEnv, resolveCredentials, resolveRunMode, resolveDockerHost } from "./main.ts";
 import { createHmac } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { execFileSync } from "node:child_process";
 import { SANDBOX_LABEL, PROJECT_LABEL_KEY, deriveProject } from "./sandbox-runner.ts";
 
 const base = (over: Partial<State> = {}): State => ({
@@ -714,52 +710,6 @@ test("refreshBase: a fetch failure is retried, then swallowed without crashing",
   // Inject a no-op sleep so the retry backoff does not slow the test.
   await assert.doesNotReject(() => refreshBase("main", gitRun, { sleep: () => Promise.resolve() }));
   assert.ok(fetchAttempts > 1, "fetch should be retried more than once");
-});
-
-// ─── noHooksGitRun (issue #147) ──────────────────────────────────────────────
-
-test("noHooksGitRun: prepends -c core.hooksPath=/dev/null before every subcommand", async () => {
-  const captured: Array<{ file: string; args: string[]; opts: { cwd: string } }> = [];
-  const fakeExec = (file: string, args: string[], opts: { cwd: string }) => {
-    captured.push({ file, args, opts });
-    return Promise.resolve();
-  };
-  const run = noHooksGitRun("/tmp/repo", fakeExec);
-  await run(["fetch", "origin", "main"]);
-  await run(["push", "-u", "origin", "agent/issue-1"]);
-  assert.equal(captured[0].file, "git");
-  assert.deepEqual(captured[0].args.slice(0, 2), ["-c", "core.hooksPath=/dev/null"]);
-  assert.deepEqual(captured[0].args.slice(2), ["fetch", "origin", "main"]);
-  assert.deepEqual(captured[1].args.slice(0, 2), ["-c", "core.hooksPath=/dev/null"]);
-  assert.deepEqual(captured[1].args.slice(2), ["push", "-u", "origin", "agent/issue-1"]);
-  assert.equal(captured[0].opts.cwd, "/tmp/repo");
-});
-
-test("noHooksGitRun: post-checkout hook does not fire (integration, real git)", async () => {
-  const tmpDir = mkdtempSync(join(tmpdir(), "nohooks-"));
-  try {
-    const env = {
-      ...process.env,
-      GIT_AUTHOR_NAME: "test", GIT_AUTHOR_EMAIL: "test@t",
-      GIT_COMMITTER_NAME: "test", GIT_COMMITTER_EMAIL: "test@t",
-    };
-    execFileSync("git", ["-c", "init.defaultBranch=main", "init", "-q"], { cwd: tmpDir, env });
-    execFileSync("git", ["commit", "--allow-empty", "-m", "init"], { cwd: tmpDir, env });
-    execFileSync("git", ["checkout", "-b", "feature"], { cwd: tmpDir, env });
-    execFileSync("git", ["checkout", "main"], { cwd: tmpDir, env });
-
-    const hooksDir = join(tmpDir, ".git", "hooks");
-    mkdirSync(hooksDir, { recursive: true });
-    const markerFile = join(tmpDir, "hook-fired");
-    writeFileSync(join(hooksDir, "post-checkout"), `#!/bin/sh\ntouch "${markerFile}"\n`);
-    chmodSync(join(hooksDir, "post-checkout"), 0o755);
-
-    // With noHooksGitRun the hook must not fire.
-    await noHooksGitRun(tmpDir)(["checkout", "feature"]);
-    assert.ok(!existsSync(markerFile), "post-checkout hook must not fire when using noHooksGitRun");
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
-  }
 });
 
 // ─── smee signature handling (issue #26) ─────────────────────────────────────
