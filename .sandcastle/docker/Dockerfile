@@ -34,9 +34,9 @@ USER ${AGENT_UID}:${AGENT_GID}
 
 # Claude Code CLI — the agent the orchestrator drives via claudeCode().
 # Native installer pinned to an exact version (AC-20); Renovate bumps it via
-# the customManagers rule in renovate.json.
+# the customManagers rule in renovate.json, following the npm 'stable' dist-tag.
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.333
+ARG CLAUDE_CODE_VERSION=2.1.330
 RUN curl -fsSL https://claude.ai/install.sh | bash -s ${CLAUDE_CODE_VERSION}
 ENV PATH="/home/agent/.local/bin:$PATH"
 
