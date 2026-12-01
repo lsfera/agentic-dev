@@ -36,7 +36,7 @@ USER ${AGENT_UID}:${AGENT_GID}
 # Native installer pinned to an exact version (AC-20); Renovate bumps it via
 # the customManagers rule in renovate.json.
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.326
+ARG CLAUDE_CODE_VERSION=2.1.333
 RUN curl -fsSL https://claude.ai/install.sh | bash -s ${CLAUDE_CODE_VERSION}
 ENV PATH="/home/agent/.local/bin:$PATH"
 
