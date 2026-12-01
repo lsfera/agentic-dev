@@ -115,3 +115,25 @@ test("devcontainer compose file contains no other :latest tags", () => {
     );
   }
 });
+
+test("the publish config's features mirror devcontainer.json exactly (ADR-0015)", () => {
+  const features = (f: string) =>
+    (JSON.parse(readFileSync(join(root, ".devcontainer", f), "utf8")) as { features: Record<string, unknown> }).features;
+  assert.deepEqual(
+    features("devcontainer.build.json"),
+    features("devcontainer.json"),
+    "devcontainer.build.json (published image) must use the same features, versions and options as devcontainer.json",
+  );
+});
+
+test("the docker-outside-of-docker feature skips the standalone docker-compose download", () => {
+  // Its checksum fetch (`curl -sSL`, no -f) fails intermittently on GitHub
+  // errors and broke the multi-arch publish; `docker compose` comes from the
+  // moby-compose apt package the feature installs anyway.
+  for (const f of ["devcontainer.json", "devcontainer.build.json"]) {
+    const { features } = JSON.parse(readFileSync(join(root, ".devcontainer", f), "utf8")) as { features: Record<string, Record<string, unknown>> };
+    const key = Object.keys(features).find((k) => k.includes("docker-outside-of-docker"));
+    assert.ok(key, `${f}: docker-outside-of-docker feature present`);
+    assert.equal(features[key!].dockerDashComposeVersion, "none", f);
+  }
+});
