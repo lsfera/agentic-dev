@@ -33,9 +33,11 @@ RUN groupmod -o -g $AGENT_GID node && usermod -o -u $AGENT_UID -g $AGENT_GID -d 
 USER ${AGENT_UID}:${AGENT_GID}
 
 # Claude Code CLI — the agent the orchestrator drives via claudeCode().
-# --prefix keeps the install inside the agent's home dir so we don't need
-# a root→non-root privilege flip mid-layer. Bump deliberately + re-verify.
-RUN npm install -g --prefix /home/agent/.local @anthropic-ai/claude-code@2.1.332
+# Native installer pinned to an exact version (AC-20); Renovate bumps it via
+# the customManagers rule in renovate.json.
+# renovate: datasource=npm depName=@anthropic-ai/claude-code
+ARG CLAUDE_CODE_VERSION=2.1.326
+RUN curl -fsSL https://claude.ai/install.sh | bash -s ${CLAUDE_CODE_VERSION}
 ENV PATH="/home/agent/.local/bin:$PATH"
 
 WORKDIR /home/agent

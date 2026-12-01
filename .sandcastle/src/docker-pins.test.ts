@@ -60,17 +60,29 @@ test("sandcastle Dockerfiles that install Claude Code pin the version", () => {
   for (const file of sandcastleDockerfiles()) {
     const content = readFile(file);
     if (!content.includes("claude-code") && !content.includes("claude.ai/install")) continue;
-    // Must use npm install with an explicit pinned version, not the bare install script
-    assert.doesNotMatch(
+    // Native installer (ADR-0024) with an explicit version argument, never the
+    // bare `| bash` form that installs whatever is current.
+    assert.match(
       content,
-      /curl[^|]+claude\.ai\/install\.sh\s*\|\s*bash/,
-      `${file}: installs Claude Code via unversioned install.sh — use npm install -g @anthropic-ai/claude-code@<version> instead`
+      /^ARG CLAUDE_CODE_VERSION=\d+\.\d+\.\d+$/m,
+      `${file}: must declare ARG CLAUDE_CODE_VERSION=<x.y.z>`
     );
     assert.match(
       content,
-      /@anthropic-ai\/claude-code@\d+\.\d+\.\d+/,
-      `${file}: must install @anthropic-ai/claude-code@<x.y.z>`
+      /^# renovate: datasource=npm depName=@anthropic-ai\/claude-code\nARG CLAUDE_CODE_VERSION=/m,
+      `${file}: ARG CLAUDE_CODE_VERSION needs the renovate annotation directly above it`
     );
+    assert.match(
+      content,
+      /claude\.ai\/install\.sh\s*\|\s*bash\s+-s\s+\$\{CLAUDE_CODE_VERSION\}/,
+      `${file}: must run install.sh with the pinned version: | bash -s \${CLAUDE_CODE_VERSION}`
+    );
+    assert.doesNotMatch(
+      content,
+      /claude\.ai\/install\.sh\s*\|\s*bash\s*$/m,
+      `${file}: installs Claude Code via unversioned install.sh`
+    );
+    assert.doesNotMatch(content, /npm install[^\n]*@anthropic-ai\/claude-code/, `${file}: use the native installer, not npm`);
   }
 });
 

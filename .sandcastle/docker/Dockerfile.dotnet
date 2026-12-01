@@ -1,17 +1,16 @@
-FROM mcr.microsoft.com/dotnet/sdk:11.0@sha256:5c2a930901db781226d6ebd46ce50db2311d44da5bbc386f679e1bdfceedc05f
+FROM mcr.microsoft.com/dotnet/sdk:11.0@sha256:2794448a07118a6eaf00f29ab5d2bf44928517ce5ff86505a63a69230374f599
 
 # Lean inner image (ADR-0002 addendum, ADR-0024): dotnet target-project recipe.
 # Lean official upstream SDK image, not a sibling devcontainer-dotnet8-style
 # VS Code devcontainer base (too heavy, never built as an agent sandbox).
-# git for the agent's checkout + commit work; nodejs + npm to install the
-# pinned Claude Code CLI below (the base SDK image does not include Node.js).
-# No `gh` and no SSH mount, matching the default Dockerfile — the orchestrator
-# pushes the branch and opens the PR with the outer devcontainer's gh + SSH auth.
+# git for the agent's checkout + commit work; curl to install the Claude
+# Code CLI below (curl already ships in this base image, but installed
+# explicitly for parity with the default Dockerfile's intent). No `gh` and
+# no SSH mount, matching the default Dockerfile — the orchestrator pushes
+# the branch and opens the PR with the outer devcontainer's gh + SSH auth.
 RUN apt-get update && apt-get install -y \
   git \
   curl \
-  nodejs \
-  npm \
   && rm -rf /var/lib/apt/lists/*
 
 # Identifying label — lets the orchestrator find and sweep containers from this
@@ -40,10 +39,14 @@ ARG AGENT_GID=1654
 RUN groupmod -o -g $AGENT_GID app && usermod -o -u $AGENT_UID -g $AGENT_GID -d /home/agent -m -l agent app
 USER ${AGENT_UID}:${AGENT_GID}
 
-# Claude Code CLI — the agent the orchestrator drives via claudeCode().
-# --prefix keeps the install inside the agent's home dir so we don't need
-# a root→non-root privilege flip mid-layer. Bump deliberately + re-verify.
-RUN npm install -g --prefix /home/agent/.local @anthropic-ai/claude-code@2.1.332
+# Claude Code CLI — the agent the orchestrator drives via claudeCode(). Native
+# installer, no Node/npm dependency, so it works unmodified on this non-Node
+# base image.
+# Native installer pinned to an exact version (AC-20); Renovate bumps it via
+# the customManagers rule in renovate.json.
+# renovate: datasource=npm depName=@anthropic-ai/claude-code
+ARG CLAUDE_CODE_VERSION=2.1.326
+RUN curl -fsSL https://claude.ai/install.sh | bash -s ${CLAUDE_CODE_VERSION}
 ENV PATH="/home/agent/.local/bin:$PATH"
 
 WORKDIR /home/agent
