@@ -3,6 +3,13 @@
   "extends": [
     "config:recommended"
   ],
+  "packageRules": [
+    {
+      "description": "Claude Code in the sandbox images follows the npm 'stable' dist-tag, not 'latest'",
+      "matchPackageNames": ["@anthropic-ai/claude-code"],
+      "followTag": "stable"
+    }
+  ],
   "customManagers": [
     {
       "customType": "regex",
