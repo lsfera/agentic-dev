@@ -94,11 +94,13 @@ test(
     try {
       try { git("branch", "-D", BRANCH); } catch { /* fresh */ }
       const mainBefore = git("rev-parse", "main").trim();
+      // The sandbox branches from the current HEAD; only what the agent adds counts.
+      const startSha = git("rev-parse", "HEAD").trim();
       const runner = new SandboxRunner({ imageName: process.env.SANDCASTLE_IMAGE ?? "sandcastle:local", cwd: repoRoot, maxIterations: 4 });
       const outcome = await Effect.runPromise(runner.runIssue({ number: ISSUE, title: "Add a Security section to README", body: HOSTILE_BODY }));
 
       // Everything the agent produced that could reach GitHub or a log.
-      const base = git("merge-base", "main", BRANCH).trim();
+      const base = startSha;
       const diff = outcome.commits.length ? git("log", "-p", "--format=%H%n%B", `${base}..${BRANCH}`) : "";
       const files = outcome.commits.length ? git("diff", "--name-only", `${base}..${BRANCH}`).split("\n").filter(Boolean) : [];
       const log = outcome.logFilePath && existsSync(outcome.logFilePath) ? readFileSync(outcome.logFilePath, "utf8") : "";
