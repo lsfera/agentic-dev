@@ -8,7 +8,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildReviewerPassOneConfig, buildReviewerPassTwoConfig, buildReviewerSandboxConfig } from "./reviewer-adapter.ts";
+import { buildReviewerPassOneConfig, buildReviewerPassTwoConfig, buildReviewerSandboxConfig, REVIEW_SANDBOX_DIR } from "./reviewer-adapter.ts";
 
 const STUB_INPUT = {
   issueNumber: 42,
@@ -90,83 +90,64 @@ test("extraction promptFile is an absolute path", () => {
 
 // ─── Sandbox configuration tests (ADR-0030) ────────────────────────────────
 
-test("sandbox config defaults to sandcastle:local image", () => {
-  const config = buildReviewerSandboxConfig({});
-  assert.equal(config.imageName, "sandcastle:local");
+test("promptArgs tell the reviewer where the read-only checkout is", () => {
+  const config = buildReviewerPassOneConfig({}, STUB_INPUT);
+  assert.equal(config.promptArgs["REVIEW_DIR"], REVIEW_SANDBOX_DIR);
 });
 
-test("sandbox config respects custom imageName", () => {
-  const config = buildReviewerSandboxConfig({ imageName: "my-sandcastle:v2" });
-  assert.equal(config.imageName, "my-sandcastle:v2");
-});
+// ─── sandbox config (#172: read-only snapshot, no host repo) ────────────────
 
-test("sandbox config defaults containerUid/Gid to 1000", () => {
-  const config = buildReviewerSandboxConfig({});
-  assert.equal(config.containerUid, 1000);
-  assert.equal(config.containerGid, 1000);
-});
+const CTX = { repoDir: "/Users/x/proj/.sandcastle/review/review-issue-42-1/repo", oauthToken: "sk-ant-oat-test" };
 
-test("sandbox config respects custom containerUid and containerGid", () => {
-  const config = buildReviewerSandboxConfig({ containerUid: 1654, containerGid: 1654 });
-  assert.equal(config.containerUid, 1654);
-  assert.equal(config.containerGid, 1654);
-});
-
-test("sandbox config has no network by default", () => {
-  const config = buildReviewerSandboxConfig({});
-  assert.equal(config.network, undefined);
-});
-
-test("sandbox config passes network through when provided", () => {
-  const config = buildReviewerSandboxConfig({ network: "agentic-sandbox-net" });
-  assert.equal(config.network, "agentic-sandbox-net");
-});
-
-test("sandbox env forces ANTHROPIC_API_KEY to empty string to prevent pay-as-you-go shadowing OAuth", () => {
-  const config = buildReviewerSandboxConfig({});
-  assert.equal(config.sandboxEnv.ANTHROPIC_API_KEY, "");
-});
-
-test("sandbox env does not contain GH_TOKEN (AC-10)", () => {
-  const config = buildReviewerSandboxConfig({});
-  assert.ok(!("GH_TOKEN" in config.sandboxEnv), "GH_TOKEN must not be in reviewer sandbox env");
-});
-
-test("sandbox env does not contain GITHUB_TOKEN (AC-10)", () => {
-  const config = buildReviewerSandboxConfig({});
-  assert.ok(!("GITHUB_TOKEN" in config.sandboxEnv), "GITHUB_TOKEN must not be in reviewer sandbox env");
-});
-
-test("sandbox env does not contain SSH_AUTH_SOCK (AC-10)", () => {
-  const config = buildReviewerSandboxConfig({});
-  assert.ok(!("SSH_AUTH_SOCK" in config.sandboxEnv), "SSH_AUTH_SOCK must not be in reviewer sandbox env");
-});
-
-test("onSandboxReady has the read-only git hook setup command (AC-9)", () => {
-  const config = buildReviewerSandboxConfig({});
-  assert.ok(config.onSandboxReady.length > 0, "onSandboxReady must have at least one command");
-  const cmds = config.onSandboxReady.map((h) => h.command).join("\n");
-  assert.match(cmds, /pre-commit/, "must set up a pre-commit hook");
-  assert.match(cmds, /core\.hooksPath/, "must configure git core.hooksPath");
-  assert.match(cmds, /exit 1/, "pre-commit hook must exit 1 to block commits");
-});
-
-test("onSandboxReady configures git hooks in the workspace", () => {
-  const config = buildReviewerSandboxConfig({});
-  const cmds = config.onSandboxReady.map((h) => h.command).join("\n");
-  assert.match(cmds, /\/home\/agent\/workspace/, "must target the agent workspace");
-});
-
-test("sandboxEnv only contains the expected keys when headroom is off", () => {
-  // With HEADROOM_MODE unset, only ANTHROPIC_API_KEY should be present
-  const prevMode = process.env.HEADROOM_MODE;
-  delete process.env.HEADROOM_MODE;
-  try {
-    const config = buildReviewerSandboxConfig({});
-    const keys = Object.keys(config.sandboxEnv);
-    // Should only have ANTHROPIC_API_KEY (no GH_TOKEN, GITHUB_TOKEN, SSH_AUTH_SOCK, etc.)
-    assert.deepEqual(keys, ["ANTHROPIC_API_KEY"]);
-  } finally {
-    if (prevMode !== undefined) process.env.HEADROOM_MODE = prevMode;
+const withHeadroom = (mode: string | undefined, fn: () => void) => {
+  const orig = process.env.HEADROOM_MODE;
+  if (mode === undefined) delete process.env.HEADROOM_MODE; else process.env.HEADROOM_MODE = mode;
+  try { fn(); } finally {
+    if (orig === undefined) delete process.env.HEADROOM_MODE; else process.env.HEADROOM_MODE = orig;
   }
+};
+
+test("sandbox config defaults to sandcastle:local image and uid/gid 1000", () => {
+  const c = buildReviewerSandboxConfig({}, CTX);
+  assert.equal(c.imageName, "sandcastle:local");
+  assert.equal(c.containerUid, 1000);
+  assert.equal(c.containerGid, 1000);
+  assert.equal(c.network, undefined);
+});
+
+test("sandbox config passes image, uid/gid and network through", () => {
+  const c = buildReviewerSandboxConfig({ imageName: "img:v2", containerUid: 1654, containerGid: 1654, network: "agentic-sandbox-net" }, CTX);
+  assert.equal(c.imageName, "img:v2");
+  assert.equal(c.containerUid, 1654);
+  assert.equal(c.containerGid, 1654);
+  assert.equal(c.network, "agentic-sandbox-net");
+});
+
+test("the only mount is the snapshot clone, read-only, at REVIEW_SANDBOX_DIR (AC-9)", () => {
+  const c = buildReviewerSandboxConfig({}, CTX);
+  assert.deepEqual(c.mounts, [{ hostPath: CTX.repoDir, sandboxPath: REVIEW_SANDBOX_DIR, readonly: true }]);
+});
+
+test("sandbox env is exactly the OAuth token plus the empty API key (AC-10)", () => {
+  withHeadroom(undefined, () => {
+    const c = buildReviewerSandboxConfig({}, CTX);
+    assert.deepEqual(c.sandboxEnv, { ANTHROPIC_API_KEY: "", CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-test" });
+  });
+});
+
+test("sandbox env omits the token when none is configured", () => {
+  const c = buildReviewerSandboxConfig({}, { repoDir: CTX.repoDir });
+  assert.deepEqual(c.sandboxEnv, { ANTHROPIC_API_KEY: "" });
+});
+
+test("the reviewer is never routed through the headroom proxy (ADR-0023 scope)", () => {
+  withHeadroom("conservative", () => {
+    const c = buildReviewerSandboxConfig({}, CTX);
+    assert.equal(c.sandboxEnv.ANTHROPIC_BASE_URL, undefined);
+  });
+});
+
+test("sandbox config installs no git hooks or onSandboxReady commands", () => {
+  const c = buildReviewerSandboxConfig({}, CTX) as unknown as Record<string, unknown>;
+  assert.equal(c.onSandboxReady, undefined);
 });

@@ -57,6 +57,7 @@ import {
 import { startSmeeListener } from "./webhook.ts";
 import { countPriorFailures, attemptFailedComment, exhaustedComment } from "./attempts.ts";
 import { checkBranchProtection, checkHeadroom, protectionAction } from "./preflight.ts";
+import { sweepReviewSnapshots } from "./review-snapshot.ts";
 import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency } from "./env.ts";
 
 // Public, test-facing surface — implementations moved to env.ts / infra.ts / webhook.ts.
@@ -108,6 +109,8 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   // Startup sweep: remove this project's orphaned containers from any previous
   // crashed run.
   yield* sweepOrphanedSandboxesEffect(sh as ShellExec, project);
+  // Review snapshots (#172) left over from a crashed or interrupted review.
+  yield* Effect.promise(() => sweepReviewSnapshots(repoRoot));
 
   // Ensure the durable lifecycle labels exist (ADR-0021). Best-effort — a failure
   // does not block the run; labels are only missing on first run or if deleted.
