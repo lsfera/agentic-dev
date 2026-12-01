@@ -230,3 +230,28 @@ test("absolute or parent-relative skillsDir is rejected", () => {
   assert.throws(() => buildAgentInput({ skillsDir: "/abs/skills" }, STUB_ISSUE), /relative/);
   assert.throws(() => buildAgentInput({ skillsDir: "../skills" }, STUB_ISSUE), /relative/);
 });
+
+// ─── resource limits (#151) ─────────────────────────────────────────────────
+import { buildAgentDockerOptions } from "./sandbox-runner.ts";
+import { DEFAULT_SANDBOX_LIMITS } from "./sandbox-limits.ts";
+
+test("agent sandboxes get the default CPU / memory / pids limits", () => {
+  for (const tier of ["claude", "local"] as const) {
+    const input = buildAgentInput({ tier }, STUB_ISSUE);
+    const o = buildAgentDockerOptions({ tier }, input);
+    assert.equal(o.cpus, 4, tier);
+    assert.equal(o.memory, "8g", tier);
+    assert.equal(o.pidsLimit, 2048, tier);
+  }
+});
+
+test("agent sandboxes use configured limits when given", () => {
+  const limits = { cpus: 2, memory: "4g", pidsLimit: 512 };
+  const o = buildAgentDockerOptions({ limits }, buildAgentInput({}, STUB_ISSUE));
+  assert.equal(o.cpus, 2);
+  assert.equal(o.memory, "4g");
+  assert.equal(o.pidsLimit, 512);
+  assert.equal(o.containerUid, 1000);
+  assert.equal(o.imageName, "sandcastle:local");
+  assert.ok(DEFAULT_SANDBOX_LIMITS);
+});

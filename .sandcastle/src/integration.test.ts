@@ -165,3 +165,45 @@ test(
       readdirSync(join(repoRoot, ".sandcastle", "review")).length === 0, "snapshot is cleaned up");
   },
 );
+
+// ─── Sandbox resource limits (#151, AC-21) ──────────────────────────────────
+// Small limits so the test is cheap: the cgroup caps must be set, a pids flood
+// must be stopped, and a memory hog must be OOM-killed inside the container
+// while this (orchestrator-side) process carries on.
+
+test(
+  "sandbox limits: cgroup caps applied; pids flood and memory hog are contained (AC-21)",
+  { skip: enabled ? false : "set SANDCASTLE_INTEGRATION=1 (Docker required)" },
+  async () => {
+    const branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim();
+    const script = [
+      `echo "PIDSMAX=$(cat /sys/fs/cgroup/pids.max)"`,
+      `echo "MEMMAX=$(cat /sys/fs/cgroup/memory.max)"`,
+      `echo "CPUMAX=$(cat /sys/fs/cgroup/cpu.max)"`,
+      // Try to hold 200 short sleepers under a 64-pid cap. Node handles the
+      // failed forks (EAGAIN) itself, so the probe shell isn't the one starved.
+      `node -e "const {spawn}=require('child_process');let ok=0,fail=0,done=0;for(let i=0;i<200;i++){try{const c=spawn('sleep',['2']);c.on('spawn',()=>ok++);c.on('error',()=>{fail++;if(++done===200)out()});c.on('exit',()=>{if(++done===200)out()})}catch(e){fail++;if(++done===200)out()}}function out(){console.log('SPAWNED='+ok);console.log('REFUSED='+fail)}"`,
+      // Allocate far past the 64 MiB cap; the kernel must kill it (137).
+      `node -e "const a=[];for(;;)a.push(Buffer.alloc(1<<20,1))" >/dev/null 2>&1; echo "OOMRC=$?"`,
+      `echo "SURVIVED=yes"`,
+      `echo "<promise>COMPLETE</promise>"`,
+    ].join("; ");
+
+    const out = await Effect.runPromise(
+      withReviewSandbox(
+        { cwd: repoRoot, imageName: process.env.SANDCASTLE_IMAGE ?? "sandcastle:local", limits: { cpus: 1, memory: "64m", pidsLimit: 64 } },
+        { branch, issueNumber: 9151 },
+        (base) => Effect.promise(() => run({ agent: probeAgent(script), ...base, prompt: "probe", name: "limits-probe", maxIterations: 1 })),
+      ),
+    ) as { stdout: string };
+    const get = (k: string) => out.stdout.match(new RegExp(`^${k}=(.*)$`, "m"))?.[1]?.trim();
+
+    assert.equal(get("PIDSMAX"), "64");
+    assert.equal(get("MEMMAX"), String(64 * 1024 * 1024));
+    assert.match(get("CPUMAX") ?? "", /^100000 100000$/, "1 CPU = 100000/100000 µs");
+    assert.ok(Number(get("SPAWNED")) < 64, `concurrent spawns must stay under the cap, got ${get("SPAWNED")}`);
+    assert.ok(Number(get("REFUSED")) > 0, "spawns beyond the cap must be refused");
+    assert.equal(get("OOMRC"), "137", "the memory hog must be OOM-killed (SIGKILL)");
+    assert.equal(get("SURVIVED"), "yes", "the container's other processes keep running");
+  },
+);
