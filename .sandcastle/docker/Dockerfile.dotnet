@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/dotnet/sdk:11.0
+FROM mcr.microsoft.com/dotnet/sdk:11.0@sha256:2794448a07118a6eaf00f29ab5d2bf44928517ce5ff86505a63a69230374f599
 
 # Lean inner image (ADR-0002 addendum, ADR-0024): dotnet target-project recipe.
 # Lean official upstream SDK image, not a sibling devcontainer-dotnet8-style
@@ -42,7 +42,11 @@ USER ${AGENT_UID}:${AGENT_GID}
 # Claude Code CLI — the agent the orchestrator drives via claudeCode(). Native
 # installer, no Node/npm dependency, so it works unmodified on this non-Node
 # base image.
-RUN curl -fsSL https://claude.ai/install.sh | bash
+# Native installer pinned to an exact version (AC-20); Renovate bumps it via
+# the customManagers rule in renovate.json.
+# renovate: datasource=npm depName=@anthropic-ai/claude-code
+ARG CLAUDE_CODE_VERSION=2.1.326
+RUN curl -fsSL https://claude.ai/install.sh | bash -s ${CLAUDE_CODE_VERSION}
 ENV PATH="/home/agent/.local/bin:$PATH"
 
 WORKDIR /home/agent

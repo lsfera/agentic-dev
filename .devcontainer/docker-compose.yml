@@ -14,10 +14,11 @@ services:
     # Dogfooding from the published image (ADR-0015/0016): the dogfood runs from the
     # prebuilt outer image, not a local build. The workspace still carries
     # .sandcastle/src/*.ts, so the orchestrator runs from the workspace source — the
-    # baked /opt copy is only the adopter fallback. `:latest` tracks the newest
-    # publish; pin a release for reproducibility (resolve with
-    # `curl -s https://api.github.com/repos/lsfera/agentic-dev/releases | jq -r '.[0].tag_name | ltrimstr("v")'`).
-    image: ghcr.io/lsfera/agentic-dev/devcontainer:latest
+    # baked /opt copy is only the adopter fallback. Pinned by digest for
+    # reproducibility; to update run:
+    # docker pull ghcr.io/lsfera/agentic-dev/devcontainer:latest &&
+    # docker inspect --format='{{index .RepoDigests 0}}' ghcr.io/lsfera/agentic-dev/devcontainer:latest
+    image: ghcr.io/lsfera/agentic-dev/devcontainer@sha256:cd5abde8cdf79d969bb7e6005002b836e24a81e4e7fc158601a77fb96207724f
     # Fallback — build locally instead of pulling:
     # build:
     #   context: .
@@ -142,7 +143,7 @@ services:
   # live LLM call, so no proxy-owned credential is consulted either way. Kept
   # here only in case a future backend/feature genuinely needs it; empty is fine.
   headroom:
-    image: ghcr.io/chopratejas/headroom:latest
+    image: ghcr.io/chopratejas/headroom@sha256:50b85d8e320cfcdf1b38919bb7ae067b93ff7a8de0a93f05b2c1246370200d1c
     profiles: ["headroom"]
     # The image's ENTRYPOINT is already ["headroom", "proxy"] (`docker inspect`
     # confirms this) — `command:` supplies only CLI options, never the

@@ -1,4 +1,4 @@
-FROM node:26-bookworm
+FROM node:26-bookworm@sha256:893ea48106e988a5f91e69629d6472600daa9d0494adf7db87eb0b886ce82255
 
 # Lean inner image (ADR-0002): git for the agent's checkout + commit work, and
 # curl only to install the Claude Code CLI below. No `gh` and no SSH mount in
@@ -33,7 +33,11 @@ RUN groupmod -o -g $AGENT_GID node && usermod -o -u $AGENT_UID -g $AGENT_GID -d 
 USER ${AGENT_UID}:${AGENT_GID}
 
 # Claude Code CLI — the agent the orchestrator drives via claudeCode().
-RUN curl -fsSL https://claude.ai/install.sh | bash
+# Native installer pinned to an exact version (AC-20); Renovate bumps it via
+# the customManagers rule in renovate.json.
+# renovate: datasource=npm depName=@anthropic-ai/claude-code
+ARG CLAUDE_CODE_VERSION=2.1.326
+RUN curl -fsSL https://claude.ai/install.sh | bash -s ${CLAUDE_CODE_VERSION}
 ENV PATH="/home/agent/.local/bin:$PATH"
 
 WORKDIR /home/agent
