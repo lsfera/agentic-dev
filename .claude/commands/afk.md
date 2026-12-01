@@ -65,6 +65,7 @@ resolved `AGENTIC_*` env without launching.
 - Serially claims the lowest-numbered `ready-for-agent` issue (removing the
   label to mark it in-progress), runs one sandbox, pushes `agent/issue-<N>`,
   and opens a PR (`Closes #<N>`).
+- Refuses to push a branch whose commits contain secret material (the orchestrator's tokens or anything token-shaped): the issue gets a comment naming the kinds and is handed to a human (`ready-for-human`), not retried (ADR-0031, #183).
 - Stops cleanly when no issue is ready and nothing is in flight.
 - Each run is logged under `.sandcastle/logs/`.
 

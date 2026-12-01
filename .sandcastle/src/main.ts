@@ -35,8 +35,10 @@
  * N concurrent Claude subscription seats. The safe default stays serial (1).
  */
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { reduce, READY_LABEL, reviewVerdict, reconcileFromLabels, type State, type Pr, type Policy, type Mode, type ReviewOutput } from "./reduce.ts";
+import { reduce, READY_LABEL, IN_PROGRESS_LABEL, reviewVerdict, reconcileFromLabels, type State, type Pr, type Policy, type Mode, type ReviewOutput } from "./reduce.ts";
 import { IssueSource } from "./issue-source.ts";
 import { SandboxRunner, SANDBOX_LABEL, deriveProject } from "./sandbox-runner.ts";
 import { ReviewerAdapter } from "./reviewer-adapter.ts";
@@ -61,6 +63,8 @@ import { checkBranchProtection, checkHeadroom, protectionAction } from "./prefli
 import { sweepReviewSnapshots } from "./review-snapshot.ts";
 import { parseSandboxLimits } from "./sandbox-limits.ts";
 import { createGitGuard, readOriginUrl, resolveTrustedRemoteUrl, type GitGuard } from "./git-guard.ts";
+import { filterMemoryEntries, knownSecretsFromEnv, pushUnlessSecrets, sanitizeReviewOutput } from "./secret-guard.ts";
+import type { KnownSecret } from "./secret-scan.ts";
 import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency } from "./env.ts";
 
 // Public, test-facing surface — implementations moved to env.ts / infra.ts / webhook.ts.
@@ -122,6 +126,12 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     ),
   );
   const gitGuard = createGitGuard({ repoRoot, trustedUrl });
+  // Secret values the orchestrator holds; nothing containing them (or anything
+  // secret-shaped) is pushed or posted to GitHub (#183, secret-guard.ts).
+  const knownSecrets = knownSecretsFromEnv(
+    process.env,
+    yield* Effect.promise(() => readFile(join(repoRoot, ".sandcastle", ".env"), "utf8").catch(() => "")),
+  );
   console.log(`[${mode}] pushing to ${trustedUrl}`);
 
   // Review snapshots (#172) left over from a crashed or interrupted review.
@@ -275,7 +285,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     Effect.gen(function* () {
       const ghIssue = yield* issues.get(n);
       const diff = yield* issues.getPrDiff(n);
-      return yield* reviewer.runReview(
+      const review = yield* reviewer.runReview(
         {
           issueNumber: n,
           issueTitle: ghIssue.title,
@@ -285,6 +295,11 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
         },
         diff,
       );
+      // The review text is posted to the PR: withhold it if it carries secrets (#183).
+      const output = sanitizeReviewOutput(review.output, knownSecrets);
+      if (output === review.output) return review;
+      console.warn(`${logPrefix} review withheld: it contained secret material`);
+      return { verdict: reviewVerdict(output), output };
     }).pipe(
       Effect.catch((err) =>
         Effect.sync(() => {
@@ -442,11 +457,13 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     snapshot: { ready: import("./reduce.ts").Issue[]; allPrs: Pr[] },
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const result = yield* processIssue(n, issues, runner, base, repoRoot, mode, gitGuard).pipe(
+      const result = yield* processIssue(n, issues, runner, base, repoRoot, mode, gitGuard, knownSecrets).pipe(
         Effect.map((pr) =>
           pr === null
-            ? ({ openedPr: null, failed: true, note: "sandbox produced no commits" } as const)
-            : ({ openedPr: pr, failed: false, note: undefined } as const),
+            ? ({ openedPr: null, failed: true, note: "sandbox produced no commits", blocked: false } as const)
+            : "secretBlocked" in pr
+              ? ({ openedPr: null, failed: false, note: undefined, blocked: true } as const)
+              : ({ openedPr: pr, failed: false, note: undefined, blocked: false } as const),
         ),
         Effect.tap((r) =>
           r.failed ? Effect.sync(() => console.log(`[${mode}] #${n} sandbox produced no commits`)) : Effect.void,
@@ -454,13 +471,21 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
         Effect.catch((err) =>
           Effect.sync(() => {
             console.error(`[${mode}] #${n} failed:`, causeOf(err));
-            return { openedPr: null, failed: true, note: noteOf(err) } as const;
+            return { openedPr: null, failed: true, note: noteOf(err), blocked: false } as const;
           }),
         ),
         Effect.ensuring(Effect.sync(() => { inFlight.splice(inFlight.indexOf(n), 1); })),
       );
       const { openedPr, failed: sandboxFailed, note: failureNote } = result;
       const { ready, allPrs } = snapshot;
+
+      // Secrets on the branch (#183): no push, no PR, no retry. Hand the issue
+      // to a human; the comment was posted by processIssue.
+      if (result.blocked) {
+        yield* issues.removeLabel(n, IN_PROGRESS_LABEL).pipe(orLog(`[${mode}] #${n} could not remove ${IN_PROGRESS_LABEL}:`));
+        yield* addLabel(n, "ready-for-human").pipe(orLog(`[${mode}] #${n} could not label ready-for-human:`));
+        return;
+      }
 
       // Record this attempt (ADR-0022) — flattened into a single outcome
       // memory entry when the issue reaches terminal state below.
@@ -647,6 +672,11 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   }
 });
 
+/** processIssue outcome when the agent's branch carried secrets (#183). */
+interface SecretBlocked {
+  readonly secretBlocked: readonly string[];
+}
+
 const processIssue = (
   n: number,
   issues: IssueSource,
@@ -655,7 +685,8 @@ const processIssue = (
   repoRoot: string,
   mode: Mode,
   gitGuard: GitGuard,
-): Effect.Effect<(Pr & { prNumber?: number }) | null, GhError | ShellError | SandboxError> =>
+  knownSecrets: readonly KnownSecret[],
+): Effect.Effect<(Pr & { prNumber?: number }) | SecretBlocked | null, GhError | ShellError | SandboxError> =>
   Effect.gen(function* () {
     const issue = yield* issues.get(n);
 
@@ -688,7 +719,12 @@ const processIssue = (
 
     // Optional agent-emitted enrichment (ADR-0022) — piggybacks on the same
     // stdout already scanned for the completion signal, no extra agent turn.
-    for (const entry of parseMemoryTags(outcome.stdout)) {
+    // Entries go to a GitHub issue: drop any that carry secrets (#183).
+    const memory = filterMemoryEntries(parseMemoryTags(outcome.stdout), knownSecrets);
+    if (memory.dropped > 0) {
+      console.warn(`[${mode}] #${n} dropped ${memory.dropped} memory entr${memory.dropped === 1 ? "y" : "ies"} containing secret material`);
+    }
+    for (const entry of memory.kept) {
       yield* writeMemoryEntryEffect(issues, entry);
     }
 
@@ -696,11 +732,27 @@ const processIssue = (
       return null;
     }
 
-    // Orchestrator-side push (over the devcontainer's mounted SSH key) + PR.
-    yield* Effect.tryPromise({
-      try: () => gitGuard.run(["push", "origin", outcome.branch]),
+    // Push, unless the branch carries secrets (#183): every commit (message +
+    // patch) on top of origin/<base> is scanned first. Fails closed: a scan or
+    // push error is a failed attempt, never an unscanned push.
+    const pushed = yield* Effect.tryPromise({
+      try: () =>
+        pushUnlessSecrets({
+          gitRun: gitGuard.run,
+          baseRef: `origin/${base}`,
+          branch: outcome.branch,
+          known: knownSecrets,
+          comment: (body) => Effect.runPromise(issues.comment(n, body)),
+        }),
       catch: (cause) => new ShellError({ command: `git push ${gitGuard.trustedUrl} ${outcome.branch}`, cause }),
     });
+    if (!pushed.pushed) {
+      console.error(
+        `[${mode}] #${n} push BLOCKED: ${outcome.branch} contains secret material (${pushed.kinds.join(", ")}). ` +
+          `Nothing pushed; the local branch is kept for inspection.`,
+      );
+      return { secretBlocked: pushed.kinds };
+    }
     const shas = outcome.commits.map((c) => c.sha.slice(0, 7)).join(", ");
     const prUrl = yield* issues
       .openPr({
