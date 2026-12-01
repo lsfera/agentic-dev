@@ -151,3 +151,10 @@ test("sandbox config installs no git hooks or onSandboxReady commands", () => {
   const c = buildReviewerSandboxConfig({}, CTX) as unknown as Record<string, unknown>;
   assert.equal(c.onSandboxReady, undefined);
 });
+
+test("the reviewer sandbox gets resource limits (default, then configured) (#151)", () => {
+  const d = buildReviewerSandboxConfig({}, CTX);
+  assert.deepEqual(d.limits, { cpus: 4, memory: "8g", pidsLimit: 2048 });
+  const c = buildReviewerSandboxConfig({ limits: { cpus: 1, memory: "1g", pidsLimit: 128 } }, CTX);
+  assert.deepEqual(c.limits, { cpus: 1, memory: "1g", pidsLimit: 128 });
+});

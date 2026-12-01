@@ -31,6 +31,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { reviewVerdict, type ReviewOutput, type ReviewVerdict } from "./reduce.ts";
 import { getCompressionCallback } from "./context-compressor.ts";
+import { DEFAULT_SANDBOX_LIMITS, type SandboxLimits } from "./sandbox-limits.ts";
 import {
   prepareReviewSnapshot, removeReviewSnapshot, resolveOauthToken, type ReviewSnapshot,
 } from "./review-snapshot.ts";
@@ -76,6 +77,8 @@ export interface ReviewerOptions {
   readonly containerUid?: number;
   /** GID baked into the inner image (default: 1000). */
   readonly containerGid?: number;
+  /** CPU / memory / pids caps (#151). Default: DEFAULT_SANDBOX_LIMITS. */
+  readonly limits?: SandboxLimits;
 }
 
 export interface ReviewInput {
@@ -170,6 +173,8 @@ export interface ReviewerSandboxConfig {
   readonly sandboxEnv: Record<string, string>;
   /** The snapshot clone, mounted read-only (AC-9). The only extra mount. */
   readonly mounts: ReadonlyArray<{ readonly hostPath: string; readonly sandboxPath: string; readonly readonly: true }>;
+  /** CPU / memory / pids caps, same as the agent sandboxes (#151). */
+  readonly limits: SandboxLimits;
 }
 
 export interface ReviewerSandboxContext {
@@ -194,6 +199,7 @@ export function buildReviewerSandboxConfig(opts: ReviewerOptions, ctx: ReviewerS
       ...(ctx.oauthToken ? { CLAUDE_CODE_OAUTH_TOKEN: ctx.oauthToken } : {}),
     },
     mounts: [{ hostPath: ctx.repoDir, sandboxPath: REVIEW_SANDBOX_DIR, readonly: true }],
+    limits: opts.limits ?? DEFAULT_SANDBOX_LIMITS,
   };
 }
 
@@ -215,6 +221,9 @@ export function reviewSandboxRunBase(opts: ReviewerOptions, snap: ReviewSnapshot
       ...(c.network ? { network: c.network } : {}),
       env: c.sandboxEnv,
       mounts: c.mounts,
+      cpus: c.limits.cpus,
+      memory: c.limits.memory,
+      pidsLimit: c.limits.pidsLimit,
     }),
     // sandcastle bind-mounts cwd (and its .git) read-write: point it at the
     // empty scratch repo, never the host repo or the snapshot.

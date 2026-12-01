@@ -94,7 +94,7 @@ test("prepareReviewSnapshot clones the PR branch and base ref without touching t
     assert.equal(git(root, "rev-parse", "HEAD"), headBefore);
     assert.ok(!existsSync(marker), "no host hook may fire while preparing the snapshot");
 
-    await removeReviewSnapshot(snap);
+    await removeReviewSnapshot(snap, { mountUsers: async () => [] });
     assert.ok(!existsSync(snap.root), "snapshot root is removed");
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -122,6 +122,41 @@ test("sweepReviewSnapshots removes leftovers under .sandcastle/review/", async (
     await sweepReviewSnapshots(root);
     assert.ok(!existsSync(join(root, ".sandcastle", "review")));
     await sweepReviewSnapshots(root); // idempotent when nothing is there
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("removeReviewSnapshot waits until no container mounts the snapshot before deleting", async () => {
+  const { root } = makeHostRepo();
+  try {
+    const snap = await prepareReviewSnapshot({ repoRoot: root, branch: "agent/issue-7", baseBranch: "main", name: "review-issue-7" });
+    let calls = 0;
+    let existedWhileMounted = true;
+    const mountUsers = async (paths: readonly string[]) => {
+      calls++;
+      assert.ok(paths.includes(snap.repoDir) && paths.includes(snap.workDir));
+      if (calls < 3) {
+        existedWhileMounted &&= existsSync(snap.root);
+        return ["abc123"];
+      }
+      return [];
+    };
+    await removeReviewSnapshot(snap, { mountUsers, stepMs: 5 });
+    assert.equal(calls, 3, "polled until the container was gone");
+    assert.ok(existedWhileMounted, "nothing is deleted while a container still mounts it");
+    assert.ok(!existsSync(snap.root));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("removeReviewSnapshot doesn't block when docker can't be queried", async () => {
+  const { root } = makeHostRepo();
+  try {
+    const snap = await prepareReviewSnapshot({ repoRoot: root, branch: "agent/issue-7", baseBranch: "main", name: "review-issue-7" });
+    await removeReviewSnapshot(snap, { mountUsers: async () => { throw new Error("no docker"); }, stepMs: 5 });
+    assert.ok(!existsSync(snap.root));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

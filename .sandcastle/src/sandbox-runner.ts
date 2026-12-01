@@ -23,6 +23,7 @@
  * deterministic teardown; in-sandbox setup is declared via hooks.onSandboxReady;
  * agent prompts are .md templates resolved by promptFile + promptArgs.
  */
+import { DEFAULT_SANDBOX_LIMITS, type SandboxLimits } from "./sandbox-limits.ts";
 import { createSandbox, claudeCode, opencode, type AgentProvider, type PromptArgs } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { dirname, join } from "node:path";
@@ -130,6 +131,8 @@ export interface RunnerOptions {
    *  env SANDCASTLE_SKILLS_DIR). Must be relative to `cwd` (the repo root):
    *  sandcastle's copyToWorktree only copies host-relative paths. */
   readonly skillsDir?: string;
+  /** CPU / memory / pids caps for every sandbox (#151). Default: DEFAULT_SANDBOX_LIMITS. */
+  readonly limits?: SandboxLimits;
 }
 
 /** A command to run inside the sandbox once it is ready (sandcastle's
@@ -187,6 +190,21 @@ function skillsInstall(dir: string): { copy: string; hook: SandboxReadyHook } {
     hook: {
       command: `mkdir -p "$HOME/.claude/skills" && cp -r ${quoted}/. "$HOME/.claude/skills/"`,
     },
+  };
+}
+
+/** Pure: the docker() options for an agent sandbox, including resource limits (#151). */
+export function buildAgentDockerOptions(opts: RunnerOptions, agentInput: AgentInput) {
+  const limits = opts.limits ?? DEFAULT_SANDBOX_LIMITS;
+  return {
+    imageName: agentInput.imageName,
+    containerUid: opts.containerUid ?? 1000,
+    containerGid: opts.containerGid ?? 1000,
+    ...(agentInput.network ? { network: agentInput.network } : {}),
+    ...(agentInput.sandboxEnv ? { env: agentInput.sandboxEnv } : {}),
+    cpus: limits.cpus,
+    memory: limits.memory,
+    pidsLimit: limits.pidsLimit,
   };
 }
 
@@ -297,13 +315,7 @@ export class SandboxRunner {
       try: () =>
         createSandbox({
           branch,
-          sandbox: docker({
-            imageName: agentInput.imageName,
-            containerUid: opts.containerUid ?? 1000,
-            containerGid: opts.containerGid ?? 1000,
-            ...(agentInput.network ? { network: agentInput.network } : {}),
-            ...(agentInput.sandboxEnv ? { env: agentInput.sandboxEnv } : {}),
-          }),
+          sandbox: docker(buildAgentDockerOptions(opts, agentInput)),
           cwd: opts.cwd,
           copyToWorktree: agentInput.copyToWorktree,
           hooks: agentInput.onSandboxReady

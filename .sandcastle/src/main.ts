@@ -12,6 +12,7 @@
  * Env:
  *   AGENTIC_REPO          optional "owner/name" (default: cwd repo origin)
  *   AGENTIC_PUSH_URL      optional push/fetch URL (default: remote.origin.url at startup; ADR-0031)
+ *   AGENTIC_SANDBOX_CPUS / _MEMORY / _PIDS  per-sandbox caps (default 4 / 8g / 2048; #151)
  *   AGENTIC_BASE_BRANCH   PR base branch (default: main)
  *   AGENTIC_MODEL         claudeCode model (default: claude-sonnet-4-6)
  *   SANDCASTLE_IMAGE      inner image (default: sandcastle:local)
@@ -58,6 +59,7 @@ import { startSmeeListener } from "./webhook.ts";
 import { countPriorFailures, attemptFailedComment, exhaustedComment } from "./attempts.ts";
 import { checkBranchProtection, checkHeadroom, protectionAction } from "./preflight.ts";
 import { sweepReviewSnapshots } from "./review-snapshot.ts";
+import { parseSandboxLimits } from "./sandbox-limits.ts";
 import { createGitGuard, readOriginUrl, resolveTrustedRemoteUrl, type GitGuard } from "./git-guard.ts";
 import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency } from "./env.ts";
 
@@ -176,6 +178,15 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   const containerGid = process.env.SANDCASTLE_CONTAINER_GID
     ? Number(process.env.SANDCASTLE_CONTAINER_GID)
     : undefined;
+  // Per-sandbox CPU / memory / pids caps (#151). Invalid values refuse to start.
+  const parsedLimits = parseSandboxLimits(process.env);
+  if (!parsedLimits.ok) {
+    console.error(`[${mode}] ${parsedLimits.error}`);
+    process.exit(1);
+  }
+  const limits = parsedLimits.limits;
+  console.log(`[${mode}] sandbox limits: ${limits.cpus} CPUs, ${limits.memory} memory, ${limits.pidsLimit} pids`);
+
   const runner = new SandboxRunner({
     imageName: process.env.SANDCASTLE_IMAGE,
     model: process.env.AGENTIC_MODEL,
@@ -187,6 +198,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     containerUid,
     containerGid,
     skillsDir: process.env.SANDCASTLE_SKILLS_DIR || undefined,
+    limits,
   });
 
   const reviewer = new ReviewerAdapter({
@@ -200,6 +212,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     network,
     containerUid,
     containerGid,
+    limits,
   });
 
   // In-process scheduling state. Plain mutable structures on purpose: the

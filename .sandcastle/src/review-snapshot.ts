@@ -14,6 +14,7 @@
  * host-visible paths, and repoRoot is the path-matched host mount (ADR-0011).
  */
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -104,14 +105,49 @@ export async function prepareReviewSnapshot(req: ReviewSnapshotRequest): Promise
 }
 
 /**
- * Remove a snapshot. The sandbox container may still be releasing its bind
- * mounts when the run resolves (observed live: ENOTEMPTY on the scratch .git),
- * so retry with backoff; whatever survives is swept at the next startup.
+ * Lists ids of containers (running or not) with a mount at any of `paths`.
+ * `docker ps --filter volume=` matches mount *destinations* (verified live), so
+ * the useful entry is the scratch repo's `.git`: sandcastle mounts it at its
+ * own host path (path-matched git mounts), which uniquely identifies this
+ * review's container.
  */
-export async function removeReviewSnapshot(snap: ReviewSnapshot): Promise<void> {
-  await rm(snap.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }).catch((err) =>
-    console.warn(`[reviewer] could not remove review snapshot ${snap.root} (swept at next startup):`, err),
-  );
+export type MountUsers = (paths: readonly string[]) => Promise<string[]>;
+
+const dockerMountUsers: MountUsers = async (paths) => {
+  const filters = paths.flatMap((p) => ["--filter", `volume=${p}`]);
+  const { stdout } = await exec("docker", ["ps", "-aq", ...filters]);
+  return String(stdout).split("\n").map((l) => l.trim()).filter(Boolean);
+};
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Remove a snapshot. `run()` can resolve while the sandbox container is still
+ * being torn down; deleting its bind-mount sources then can "succeed" yet
+ * leave files behind (observed live on Docker Desktop: the scratch .git
+ * survived). So: wait until no container mounts the snapshot, remove, and
+ * verify it is gone, retrying. Whatever still survives is swept at the next
+ * startup.
+ */
+export async function removeReviewSnapshot(
+  snap: ReviewSnapshot,
+  opts: { mountUsers?: MountUsers; waitMs?: number; stepMs?: number } = {},
+): Promise<void> {
+  const mountUsers = opts.mountUsers ?? dockerMountUsers;
+  const step = opts.stepMs ?? 250;
+  const deadline = Date.now() + (opts.waitMs ?? 30_000);
+  const paths = [snap.repoDir, snap.workDir, join(snap.workDir, ".git")];
+  while (Date.now() < deadline) {
+    const users = await mountUsers(paths).catch(() => []); // no docker CLI: don't block
+    if (users.length === 0) break;
+    await pause(step);
+  }
+  for (let attempt = 0; attempt < 10; attempt++) {
+    await rm(snap.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined);
+    if (!existsSync(snap.root)) return;
+    await pause(step);
+  }
+  console.warn(`[reviewer] could not remove review snapshot ${snap.root} (swept at next startup)`);
 }
 
 /** Startup sweep: no review is in flight yet, so every snapshot left over is stale. */
