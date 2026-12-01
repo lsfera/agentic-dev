@@ -43,6 +43,7 @@ esac`,
     ...process.env,
     PATH: `${bin}:${process.env.PATH}`,
     HEADROOM_MODE: "off",
+    AGENTIC_PUSH_URL: "git@github.com:o/r.git",
   } as Record<string, string | undefined>;
   delete env.AGENTIC_IN_CONTAINER; // foreground mode
   return { root, work, calls, env };
@@ -96,7 +97,7 @@ test("main loop: a ready issue is claimed; a failed sandbox is re-queued; SIGTER
     const calls = readFileSync(fx.calls, "utf8");
     assert.match(calls, /gh issue edit 7 --add-label agent:in-progress/);
     assert.match(calls, /gh issue edit 7 --remove-label ready-for-agent/);
-    assert.match(calls, /git -c core\.hooksPath=\/dev\/null branch -D agent\/issue-7/);
+    assert.match(calls, /git (-c \S+ )*-c core\.hooksPath=\/dev\/null (-c \S+ )*branch -D agent\/issue-7/);
   } finally {
     rmSync(fx.root, { recursive: true, force: true });
   }

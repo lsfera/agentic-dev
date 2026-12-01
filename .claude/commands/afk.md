@@ -71,6 +71,7 @@ resolved `AGENTIC_*` env without launching.
 ## Optional env
 
 - `AGENTIC_REPO` — `owner/name` (default: the cwd repo's origin)
+- `AGENTIC_PUSH_URL` — authoritative push/fetch URL for the orchestrator (default: `remote.origin.url` read at startup, which must match `AGENTIC_REPO` when set; ADR-0031)
 - `AGENTIC_BASE_BRANCH` — PR base (default: `main`)
 - `AGENTIC_MODEL` — claudeCode model (default: `claude-sonnet-4-6`)
 - `SANDCASTLE_IMAGE` — inner image for the claude tier (default: `sandcastle:local`)

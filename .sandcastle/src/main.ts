@@ -11,6 +11,7 @@
  *
  * Env:
  *   AGENTIC_REPO          optional "owner/name" (default: cwd repo origin)
+ *   AGENTIC_PUSH_URL      optional push/fetch URL (default: remote.origin.url at startup; ADR-0031)
  *   AGENTIC_BASE_BRANCH   PR base branch (default: main)
  *   AGENTIC_MODEL         claudeCode model (default: claude-sonnet-4-6)
  *   SANDCASTLE_IMAGE      inner image (default: sandcastle:local)
@@ -50,7 +51,6 @@ export { SANDBOX_LABEL };
 import {
   sh, causeOf, noteOf, orLog, ensureLifecycleLabels,
   resetAgentBranchEffect, refreshBaseEffect, sweepOrphanedSandboxesEffect, ensureSandboxNetworkEffect,
-  noHooksGitRun,
   SANDBOX_NETWORK,
   type ShellExec,
 } from "./infra.ts";
@@ -58,12 +58,12 @@ import { startSmeeListener } from "./webhook.ts";
 import { countPriorFailures, attemptFailedComment, exhaustedComment } from "./attempts.ts";
 import { checkBranchProtection, checkHeadroom, protectionAction } from "./preflight.ts";
 import { sweepReviewSnapshots } from "./review-snapshot.ts";
+import { createGitGuard, readOriginUrl, resolveTrustedRemoteUrl, type GitGuard } from "./git-guard.ts";
 import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency } from "./env.ts";
 
 // Public, test-facing surface — implementations moved to env.ts / infra.ts / webhook.ts.
 export {
   resetAgentBranchEffect, refreshBaseEffect, sweepOrphanedSandboxesEffect, ensureSandboxNetworkEffect,
-  noHooksGitRun,
   SANDBOX_NETWORK, SANDBOX_MTU,
   resetAgentBranch, refreshBase, sweepOrphanedSandboxes, ensureSandboxNetwork,
 } from "./infra.ts";
@@ -109,6 +109,19 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   // Startup sweep: remove this project's orphaned containers from any previous
   // crashed run.
   yield* sweepOrphanedSandboxesEffect(sh as ShellExec, project);
+  // Fix the push/fetch URL now, before any sandbox runs in this process: later
+  // the host .git/config is sandbox-writable (#173, git-guard.ts).
+  const trustedUrl = yield* Effect.tryPromise(() => resolveTrustedRemoteUrl(process.env, readOriginUrl(repoRoot))).pipe(
+    Effect.catch((err) =>
+      Effect.sync(() => {
+        console.error(`[${mode}] ${(err as { cause?: { message?: string } }).cause?.message ?? err}`);
+        process.exit(1);
+      }).pipe(Effect.andThen(Effect.never)),
+    ),
+  );
+  const gitGuard = createGitGuard({ repoRoot, trustedUrl });
+  console.log(`[${mode}] pushing to ${trustedUrl}`);
+
   // Review snapshots (#172) left over from a crashed or interrupted review.
   yield* Effect.promise(() => sweepReviewSnapshots(repoRoot));
 
@@ -416,7 +429,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     snapshot: { ready: import("./reduce.ts").Issue[]; allPrs: Pr[] },
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const result = yield* processIssue(n, issues, runner, base, repoRoot, mode).pipe(
+      const result = yield* processIssue(n, issues, runner, base, repoRoot, mode, gitGuard).pipe(
         Effect.map((pr) =>
           pr === null
             ? ({ openedPr: null, failed: true, note: "sandbox produced no commits" } as const)
@@ -628,6 +641,7 @@ const processIssue = (
   base: string,
   repoRoot: string,
   mode: Mode,
+  gitGuard: GitGuard,
 ): Effect.Effect<(Pr & { prNumber?: number }) | null, GhError | ShellError | SandboxError> =>
   Effect.gen(function* () {
     const issue = yield* issues.get(n);
@@ -640,12 +654,12 @@ const processIssue = (
     // current origin/<base>, not a stale local HEAD that would conflict at merge
     // time (#28). Runs before resetAgentBranch so the recreated branch is based
     // on fresh origin.
-    yield* refreshBaseEffect(base, noHooksGitRun(repoRoot));
+    yield* refreshBaseEffect(base, gitGuard.run);
 
     // Delete any stale agent/issue-N branch (local + remote) left by a prior
     // failed/partial run, so sandcastle branches from the current base instead
     // of reusing a stale ref that would conflict at merge time (#23).
-    yield* resetAgentBranchEffect(n, noHooksGitRun(repoRoot));
+    yield* resetAgentBranchEffect(n, gitGuard.run);
 
     // Retrieve cross-run memory (ADR-0022) — repo conventions and gotchas
     // surfaced by previous runs against this repo. Fails open to "no memory"
@@ -671,8 +685,8 @@ const processIssue = (
 
     // Orchestrator-side push (over the devcontainer's mounted SSH key) + PR.
     yield* Effect.tryPromise({
-      try: () => noHooksGitRun(repoRoot)(["push", "-u", "origin", outcome.branch]),
-      catch: (cause) => new ShellError({ command: `git push -u origin ${outcome.branch}`, cause }),
+      try: () => gitGuard.run(["push", "origin", outcome.branch]),
+      catch: (cause) => new ShellError({ command: `git push ${gitGuard.trustedUrl} ${outcome.branch}`, cause }),
     });
     const shas = outcome.commits.map((c) => c.sha.slice(0, 7)).join(", ");
     const prUrl = yield* issues
