@@ -61,3 +61,24 @@ Local commands (`checkout`, `reset`, `branch -D`) get the pins but not the check
   malicious `core.sshCommand` / `core.fsmonitor` / `credential.helper` / `core.pager`, a
   rewritten `remote.origin.url` + `pushurl`, and `insteadOf` directly and via
   `include.path`. Removing the pins or the check makes them fail.
+
+## Addendum (2026-12-01, #183): no secrets leave for GitHub
+
+The agent sandbox holds its own `CLAUDE_CODE_OAUTH_TOKEN`, and the orchestrator publishes
+what the agent produces. `secret-guard.ts` scans each output with `findSecrets` (the secret
+values the orchestrator holds, i.e. env vars named `*TOKEN`, `*SECRET`, `*PASSWORD`,
+`*PRIVATE_KEY`, `*API_KEY` and the `.sandcastle/.env` OAuth token, plus GitHub/Anthropic
+token and private-key shapes):
+
+- **Push:** before pushing `agent/issue-N`, every commit's message and patch on top of
+  `origin/<base>` is scanned (`pushUnlessSecrets`). On a hit nothing is pushed and no PR is
+  opened. The issue gets a comment (marker `<!-- agentic:secret-blocked -->`) naming the
+  kinds found, never the values. It moves from `agent:in-progress` to `ready-for-human` and
+  is not retried. The local branch is kept for inspection. A scan error fails the attempt
+  without pushing.
+- **Memory entries** containing secrets are dropped before they're posted to the memory
+  issue.
+- **Review output** containing secrets is withheld: it becomes `changes-requested` with a
+  summary naming only the kinds.
+
+The PR title and body are built by the orchestrator from the issue, not by the agent.
