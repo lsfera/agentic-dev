@@ -13,7 +13,7 @@ usage are in the [README](../README.md); the agent operating contract is
 | Definition | `/grill-me-with-docs` → `/to-prd` → `/to-issues` | Produces GitHub issues as vertical slices; GitHub issues are the only durable state (ADR-0005) |
 | Driver | Claude Code, **host-driven** (via `/exec` + docker MCP) or **cockpit** (inside the outer devcontainer) | `/exec` is the single shell boundary and detects context via `AGENTIC_IN_CONTAINER` (ADR-0005, ADR-0018) |
 | Orchestrator | Effect 4 program in `.sandcastle/src/`, built on sandcastle, run by `afk` / `hitl` → `.sandcastle/run.sh` | Long-lived listener, runs in the outer devcontainer (ADR-0005, ADR-0008, ADR-0028) |
-| Agentic sandbox | Disposable inner container per issue (Claude tier or opencode/Ollama tier) | Git-isolated; sibling container via docker-outside-of-docker (ADR-0001, ADR-0019) |
+| Agentic sandbox | Disposable inner container per issue (Claude tier or opencode/Ollama tier) | Git-isolated; sibling container via docker-outside-of-docker (ADR-0001, ADR-0019). What it does and doesn't share with the host and other sandboxes: ADR-0032 |
 
 ## Outer devcontainer
 

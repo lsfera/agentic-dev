@@ -32,6 +32,7 @@ Records that were fully absorbed by a successor are removed (history is in git):
 | [0029](0029-upstream-skills-via-claude-plugin.md) | Install upstream skills as a Claude Code plugin, not a build-time clone | Accepted. Supersedes the skills half of ADR-0017. |
 | [0030](0030-reviewer-in-inner-sandbox.md) | Run the reviewer in a secret-free inner sandbox | Accepted. |
 | [0031](0031-harden-orchestrator-git-against-repo-config.md) | Harden the orchestrator's git calls against sandbox-written repo config | Accepted. Addenda: no secrets leave for GitHub (#183); App-token push, no ssh-agent (#149). |
+| [0032](0032-shared-nothing-scope-and-bind-mount-trade-off.md) | Shared-nothing scope: what sandboxes do and don't share | Accepted. |
 
 ## Devcontainer and images
 
