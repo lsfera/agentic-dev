@@ -138,16 +138,12 @@ As the maintainer (sole operator of the factory):
 - Deciding smee versus polling as the primary event source.
 - Installing the Apps on any repo other than `agentic-dev`.
 
-## Open questions
-- OQ-1: Name of the long-lived M0 branch, and where the go/no-go report lives on it
-  (e.g. `evals/REPORT.md`).
-- OQ-2: Whether M0 fixture repos live inside `evals/` on that branch or as separate GitHub repos.
-  The native-dependencies capture (AC-6) needs real issues somewhere.
-- OQ-3: How "duplicate commit" is counted for AC-3 (same diff committed twice, or more than one
-  commit per completion signal).
-- OQ-4: How a halted run "waits for the maintainer" (AC-17): a label on the issue, a comment, the
-  orchestrator exiting, or a combination.
-- OQ-5: Exact resource-limit values for inner sandboxes (AC-21), given 64 GB host RAM shared with
-  Ollama.
-- OQ-6: Whether Renovate PRs #136–#139 are still open. This couldn't be checked: `gh` isn't
-  authenticated in this session.
+## Decisions on the former open questions
+All resolved (#141).
+
+- OQ-1: the M0 spike lives on the long-lived branch `spike/m0-evals`, cut from main, never merged to main. The go/no-go report is `evals/REPORT.md` on that branch.
+- OQ-2: the fixture repos are plain directories under `evals/` on the spike branch. The one real-issue capture for AC-6 (the native `blocked_by` API) is done once, by hand, on a throwaway issue pair in this repo and pasted into the report. No separate GitHub repos.
+- OQ-3: a "duplicate commit" (AC-3) is every commit on the agent's branch beyond the first (0 if there are no commits), since each eval ticket is a one-change task.
+- OQ-4: when the orchestrator can't mint an App token, it parks the issue (comment with marker, `ready-for-human`, no retry used, local branch kept) and stops gracefully; a startup failure refuses to start (ADR-0031, #149).
+- OQ-5: inner sandboxes get 4 CPUs, 8g memory (hard cap, no swap) and 2048 pids by default, overridable with `AGENTIC_SANDBOX_CPUS` / `_MEMORY` / `_PIDS` (#151).
+- OQ-6: Renovate PRs #136-#139 were merged before M1 (#140).
