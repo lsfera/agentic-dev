@@ -248,11 +248,13 @@ for (const c of combos) {
     const seconds = Math.round((Date.now() - started) / 1000);
     const commits = Number(git(work, "rev-list", "--count", `${base}..HEAD`).stdout.trim() || 0);
     // Uncommitted edits are scored too (the agent was told to commit; commits are what we count).
-    const pass = score(t, work);
+    const scored = score(t, work);
+    // A run killed at the timeout is a failure even if its partial work happens to pass.
+    const pass = scored && !agent.timedOut;
     const row = {
       at: new Date().toISOString(), harness: c.harness, model: c.model, ctx: c.ctx, ticket: t.id, pass,
       iterations: reference ? 0 : countIterations(c.harness, agent.out), seconds, commits,
-      duplicateCommits: Math.max(0, commits - 1), agentExit: agent.code, timedOut: agent.timedOut,
+      duplicateCommits: Math.max(0, commits - 1), agentExit: agent.code, timedOut: agent.timedOut, passedAtTimeout: agent.timedOut && scored,
       ...(reference ? { reference: true } : {}),
     };
     if (!reference) writeFileSync(join(resultsDir, "transcripts", `${runId}.log`), agent.out);
