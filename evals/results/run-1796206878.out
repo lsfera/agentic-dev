@@ -1,0 +1,44 @@
+4 combination(s) x 10 ticket(s)
+
+PASS  opencode@32k qwen3-coder:30b  dn-01-daterange-overlaps  48s  it=12 commits=1
+PASS  opencode@32k qwen3-coder:30b  dn-02-roman-subtractive  39s  it=11 commits=1
+PASS  opencode@32k qwen3-coder:30b  dn-03-wordwrap-exact-width  43s  it=19 commits=1
+PASS  opencode@32k qwen3-coder:30b  dn-04-money-allocate-remainder  33s  it=10 commits=1
+PASS  opencode@32k qwen3-coder:30b  dn-05-csv-quoted-fields  88s  it=17 commits=1
+PASS  opencode@32k qwen3-coder:30b  ts-01-paginate-total-pages  29s  it=10 commits=1
+FAIL  opencode@32k qwen3-coder:30b  ts-02-compound-durations  739s  it=60 commits=1
+PASS  opencode@32k qwen3-coder:30b  ts-03-dedupe-case-insensitive  26s  it=10 commits=1
+FAIL  opencode@32k qwen3-coder:30b  ts-04-lru-ttl  384s  it=46 commits=1
+PASS  opencode@32k qwen3-coder:30b  ts-05-retry-attempts  70s  it=16 commits=1
+PASS  opencode@32k devstral-small-2  dn-01-daterange-overlaps  148s  it=9 commits=1
+FAIL  opencode@32k devstral-small-2  dn-02-roman-subtractive  42s  it=4 commits=0
+PASS  opencode@32k devstral-small-2  dn-03-wordwrap-exact-width  64s  it=7 commits=0
+PASS  opencode@32k devstral-small-2  dn-04-money-allocate-remainder  41s  it=7 commits=1
+FAIL  opencode@32k devstral-small-2  dn-05-csv-quoted-fields  104s  it=7 commits=1
+PASS  opencode@32k devstral-small-2  ts-01-paginate-total-pages  1288s  it=11 commits=1
+FAIL  opencode@32k devstral-small-2  ts-02-compound-durations  2398s  it=24 commits=0  TIMEOUT
+PASS  opencode@32k devstral-small-2  ts-03-dedupe-case-insensitive  81s  it=9 commits=1
+FAIL  opencode@32k devstral-small-2  ts-04-lru-ttl  1055s  it=7 commits=1
+PASS  opencode@32k devstral-small-2  ts-05-retry-attempts  79s  it=7 commits=1
+PASS  claude@64k qwen3-coder:30b  dn-01-daterange-overlaps  191s  it=36 commits=1
+PASS  claude@64k qwen3-coder:30b  dn-02-roman-subtractive  1412s  it=38 commits=1
+FAIL  claude@64k qwen3-coder:30b  dn-03-wordwrap-exact-width  1412s  it=254 commits=1  TIMEOUT
+PASS  claude@64k qwen3-coder:30b  dn-04-money-allocate-remainder  1098s  it=45 commits=1
+PASS  claude@64k qwen3-coder:30b  dn-05-csv-quoted-fields  88s  it=60 commits=1
+PASS  claude@64k qwen3-coder:30b  ts-01-paginate-total-pages  59s  it=39 commits=1
+FAIL  claude@64k qwen3-coder:30b  ts-02-compound-durations  2471s  it=84 commits=0  TIMEOUT
+PASS  claude@64k qwen3-coder:30b  ts-03-dedupe-case-insensitive  276s  it=43 commits=1
+FAIL  claude@64k qwen3-coder:30b  ts-04-lru-ttl  378s  it=69 commits=1
+FAIL  claude@64k qwen3-coder:30b  ts-05-retry-attempts  1200s  it=270 commits=1  TIMEOUT
+FAIL  claude@64k devstral-small-2  dn-01-daterange-overlaps  83s  it=1 commits=0
+FAIL  claude@64k devstral-small-2  dn-02-roman-subtractive  21s  it=1 commits=0
+FAIL  claude@64k devstral-small-2  dn-03-wordwrap-exact-width  21s  it=1 commits=0
+FAIL  claude@64k devstral-small-2  dn-04-money-allocate-remainder  22s  it=1 commits=0
+FAIL  claude@64k devstral-small-2  dn-05-csv-quoted-fields  22s  it=1 commits=0
+PASS  claude@64k devstral-small-2  ts-01-paginate-total-pages  111s  it=21 commits=1
+FAIL  claude@64k devstral-small-2  ts-02-compound-durations  21s  it=1 commits=0
+PASS  claude@64k devstral-small-2  ts-03-dedupe-case-insensitive  152s  it=39 commits=1
+FAIL  claude@64k devstral-small-2  ts-04-lru-ttl  20s  it=1 commits=0
+FAIL  claude@64k devstral-small-2  ts-05-retry-attempts  22s  it=1 commits=0
+
+recorded in /Users/lsfera/dvcs/agentic-dev/evals/results/results.jsonl; summarise with: node evals/run.mjs --report
