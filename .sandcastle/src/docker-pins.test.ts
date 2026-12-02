@@ -89,7 +89,7 @@ test("sandcastle Dockerfiles that install Claude Code pin the version", () => {
 test("devcontainer compose file pins the headroom image by digest", () => {
   const content = readFile(composeFile);
   const lines = content.split("\n");
-  const headroomLine = lines.find((l) => l.includes("chopratejas/headroom"));
+  const headroomLine = lines.find((l) => l.includes("headroomlabs-ai/headroom"));
   assert.ok(headroomLine, "headroom image not found in docker-compose.yml");
   assert.match(
     headroomLine,
@@ -136,4 +136,11 @@ test("the docker-outside-of-docker feature skips the standalone docker-compose d
     assert.ok(key, `${f}: docker-outside-of-docker feature present`);
     assert.equal(features[key!].dockerDashComposeVersion, "none", f);
   }
+});
+
+test("headroom service is published on host loopback only and acknowledges the bind", () => {
+  const content = readFile(composeFile);
+  assert.match(content, /- "127\.0\.0\.1:8787:8787"/, "headroom must publish 8787 on 127.0.0.1 only");
+  assert.doesNotMatch(content, /- "8787:8787"/);
+  assert.match(content, /HEADROOM_ALLOW_UNAUTHENTICATED_BIND: "1"/, "0.45+ refuses --host 0.0.0.0 without this");
 });
