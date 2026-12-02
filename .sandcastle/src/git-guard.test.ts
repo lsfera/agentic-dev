@@ -218,3 +218,71 @@ test("local, non-network commands run hardened without the config check", async 
     rmSync(fx.dir, { recursive: true, force: true });
   }
 });
+
+// ─── App-token auth (#149) ──────────────────────────────────────────────────
+
+import { gitAuthEnv, TokenMintError } from "./github-app.ts";
+
+const recordingExec = () => {
+  const calls: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = [];
+  const exec = async (_file: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv }) => {
+    calls.push({ args, env: o.env });
+    return { stdout: "" };
+  };
+  return { calls, exec };
+};
+
+test("fetch and push carry the App token via git config env, to the trusted https URL", async () => {
+  const { calls, exec } = recordingExec();
+  const guard = createGitGuard({
+    repoRoot: "/r", trustedUrl: "https://github.com/o/r.git", exec,
+    auth: async () => gitAuthEnv("ghs_tok"),
+  });
+  await guard.run(["fetch", "origin", "main"]);
+  await guard.run(["push", "origin", "agent/issue-1"]);
+  const net = calls.filter((c) => c.args.includes("fetch") || c.args.includes("push"));
+  assert.equal(net.length, 2);
+  for (const c of net) {
+    assert.equal(c.env.GIT_CONFIG_KEY_0, "http.https://github.com/.extraheader");
+    assert.match(String(c.env.GIT_CONFIG_VALUE_0), /^AUTHORIZATION: basic /);
+    assert.ok(!c.args.some((a) => a.includes("ghs_tok")), "the token never appears in args");
+    assert.ok(c.args.includes("https://github.com/o/r.git"));
+  }
+});
+
+test("local commands get no auth env, and no git call ever sees SSH_AUTH_SOCK", async () => {
+  const { calls, exec } = recordingExec();
+  process.env.SSH_AUTH_SOCK = "/tmp/agent.sock";
+  try {
+    let authCalls = 0;
+    const guard = createGitGuard({ repoRoot: "/r", trustedUrl: "https://github.com/o/r.git", exec, auth: async () => { authCalls++; return gitAuthEnv("t"); } });
+    await guard.run(["branch", "-D", "agent/issue-1"]);
+    await guard.run(["checkout", "main"]);
+    assert.equal(authCalls, 0);
+    for (const c of calls) {
+      assert.equal(c.env.GIT_CONFIG_COUNT, undefined);
+      assert.equal(c.env.SSH_AUTH_SOCK, undefined, "the ssh-agent is not available to the orchestrator's git (AC-13)");
+    }
+    await guard.run(["fetch", "origin", "main"]);
+    assert.equal(calls.at(-1)!.env.SSH_AUTH_SOCK, undefined);
+  } finally { delete process.env.SSH_AUTH_SOCK; }
+});
+
+test("a token failure rejects the push before any git network call (AC-17)", async () => {
+  const { calls, exec } = recordingExec();
+  const guard = createGitGuard({
+    repoRoot: "/r", trustedUrl: "https://github.com/o/r.git", exec,
+    auth: async () => { throw new TokenMintError("looking up the App installation failed (HTTP 404)"); },
+  });
+  await assert.rejects(guard.run(["push", "origin", "agent/issue-1"]), TokenMintError);
+  assert.ok(!calls.some((c) => c.args.includes("push")), "no push was attempted");
+  await assert.rejects(guard.ensureAuth(), TokenMintError);
+});
+
+test("ensureAuth succeeds when a token can be minted, and is a no-op without auth", async () => {
+  const { exec } = recordingExec();
+  let n = 0;
+  await createGitGuard({ repoRoot: "/r", trustedUrl: "u", exec, auth: async () => { n++; return gitAuthEnv("t"); } }).ensureAuth();
+  assert.equal(n, 1);
+  await createGitGuard({ repoRoot: "/r", trustedUrl: "u", exec }).ensureAuth();
+});

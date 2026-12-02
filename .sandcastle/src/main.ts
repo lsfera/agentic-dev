@@ -36,7 +36,7 @@
  */
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { reduce, READY_LABEL, IN_PROGRESS_LABEL, reviewVerdict, reconcileFromLabels, type State, type Pr, type Policy, type Mode, type ReviewOutput } from "./reduce.ts";
 import { IssueSource } from "./issue-source.ts";
@@ -63,6 +63,7 @@ import { checkBranchProtection, checkHeadroom, protectionAction } from "./prefli
 import { sweepReviewSnapshots } from "./review-snapshot.ts";
 import { parseSandboxLimits } from "./sandbox-limits.ts";
 import { createGitGuard, readOriginUrl, resolveTrustedRemoteUrl, type GitGuard } from "./git-guard.ts";
+import { TokenMintError, createInstallationTokenProvider, gitAuthEnv, parseAppConfig, repoFromUrl, toHttpsUrl, tokenFailedComment } from "./github-app.ts";
 import { filterMemoryEntries, knownSecretsFromEnv, pushUnlessSecrets, sanitizeReviewOutput } from "./secret-guard.ts";
 import type { KnownSecret } from "./secret-scan.ts";
 import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency } from "./env.ts";
@@ -125,14 +126,33 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       }).pipe(Effect.andThen(Effect.never)),
     ),
   );
-  const gitGuard = createGitGuard({ repoRoot, trustedUrl });
+  // The orchestrator pushes with a token from the author GitHub App (#149), never
+  // the ssh-agent or GH_TOKEN, and refuses to run without one. Check it works now.
+  function fatal(msg: string): never {
+    console.error(`[${mode}] ${msg}`);
+    process.exit(1);
+  }
+  const repoSlug = repoFromUrl(trustedUrl) ?? fatal(`the remote '${trustedUrl}' is not a GitHub URL; App-token pushes need github.com.`);
+  const appConfig = yield* Effect.promise(() =>
+    parseAppConfig(process.env, repoSlug, (p) => readFile(isAbsolute(p) ? p : join(repoRoot, p), "utf8")),
+  );
+  if (!appConfig.ok) fatal(`${appConfig.error}. The orchestrator pushes with a GitHub App token; see docs/github-token.md.`);
+  const tokens = createInstallationTokenProvider({ config: appConfig.config, apiUrl: process.env.GITHUB_API_URL || undefined });
+  yield* Effect.tryPromise({ try: () => tokens.get(), catch: (e) => e }).pipe(
+    Effect.catch((err) => Effect.sync(() => fatal(`cannot get a GitHub App token: ${(err as Error).message}. See docs/github-token.md.`))),
+  );
+  const gitGuard = createGitGuard({
+    repoRoot,
+    trustedUrl: toHttpsUrl(trustedUrl),
+    auth: async () => gitAuthEnv(await tokens.get()),
+  });
   // Secret values the orchestrator holds; nothing containing them (or anything
   // secret-shaped) is pushed or posted to GitHub (#183, secret-guard.ts).
   const knownSecrets = knownSecretsFromEnv(
     process.env,
     yield* Effect.promise(() => readFile(join(repoRoot, ".sandcastle", ".env"), "utf8").catch(() => "")),
   );
-  console.log(`[${mode}] pushing to ${trustedUrl}`);
+  console.log(`[${mode}] pushing to ${gitGuard.trustedUrl} with a GitHub App token`);
 
   // Review snapshots (#172) left over from a crashed or interrupted review.
   yield* Effect.promise(() => sweepReviewSnapshots(repoRoot));
@@ -463,7 +483,9 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
             ? ({ openedPr: null, failed: true, note: "sandbox produced no commits", blocked: false } as const)
             : "secretBlocked" in pr
               ? ({ openedPr: null, failed: false, note: undefined, blocked: true } as const)
-              : ({ openedPr: pr, failed: false, note: undefined, blocked: false } as const),
+              : "tokenFailed" in pr
+                ? ({ openedPr: null, failed: false, note: undefined, blocked: true, tokenFailed: pr } as const)
+                : ({ openedPr: pr, failed: false, note: undefined, blocked: false } as const),
         ),
         Effect.tap((r) =>
           r.failed ? Effect.sync(() => console.log(`[${mode}] #${n} sandbox produced no commits`)) : Effect.void,
@@ -482,8 +504,18 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       // Secrets on the branch (#183): no push, no PR, no retry. Hand the issue
       // to a human; the comment was posted by processIssue.
       if (result.blocked) {
+        const tf = "tokenFailed" in result ? result.tokenFailed : undefined;
+        if (tf) {
+          // No GitHub App token (#149): park the issue (no retry used) and stop the
+          // orchestrator gracefully; nothing else can push either.
+          console.error(`[${mode}] #${n} cannot get a GitHub App token: ${tf.tokenFailed}. Parking the issue and stopping.`);
+          yield* issues.comment(n, tokenFailedComment(tf.tokenFailed, tf.branch)).pipe(
+            orLog(`[${mode}] #${n} could not post the token-failure comment:`),
+          );
+        }
         yield* issues.removeLabel(n, IN_PROGRESS_LABEL).pipe(orLog(`[${mode}] #${n} could not remove ${IN_PROGRESS_LABEL}:`));
         yield* addLabel(n, "ready-for-human").pipe(orLog(`[${mode}] #${n} could not label ready-for-human:`));
+        if (tf) process.kill(process.pid, "SIGTERM");
         return;
       }
 
@@ -677,6 +709,12 @@ interface SecretBlocked {
   readonly secretBlocked: readonly string[];
 }
 
+/** processIssue outcome when no GitHub App token could be minted (#149). */
+interface TokenFailed {
+  readonly tokenFailed: string;
+  readonly branch?: string;
+}
+
 const processIssue = (
   n: number,
   issues: IssueSource,
@@ -686,13 +724,19 @@ const processIssue = (
   mode: Mode,
   gitGuard: GitGuard,
   knownSecrets: readonly KnownSecret[],
-): Effect.Effect<(Pr & { prNumber?: number }) | SecretBlocked | null, GhError | ShellError | SandboxError> =>
+): Effect.Effect<(Pr & { prNumber?: number }) | SecretBlocked | TokenFailed | null, GhError | ShellError | SandboxError> =>
   Effect.gen(function* () {
     const issue = yield* issues.get(n);
 
     // Claim: drop the ready label so the next tick won't re-pick this issue.
     yield* issues.removeLabel(n, READY_LABEL);
     console.log(`[${mode}] #${n} "${issue.title}" claimed → sandbox`);
+
+    // No token, no work: check before the sandbox starts so nothing is lost (#149).
+    const authFailure = yield* Effect.promise(() =>
+      gitGuard.ensureAuth().then(() => undefined, (e: unknown) => (e instanceof TokenMintError ? e.message : Promise.reject(e))),
+    );
+    if (authFailure) return { tokenFailed: authFailure };
 
     // Refresh the base branch from origin so the sandbox branch is cut from the
     // current origin/<base>, not a stale local HEAD that would conflict at merge
@@ -743,9 +787,13 @@ const processIssue = (
           branch: outcome.branch,
           known: knownSecrets,
           comment: (body) => Effect.runPromise(issues.comment(n, body)),
+        }).catch((e: unknown) => {
+          if (e instanceof TokenMintError) return { tokenFailed: e.message } as const;
+          throw e;
         }),
       catch: (cause) => new ShellError({ command: `git push ${gitGuard.trustedUrl} ${outcome.branch}`, cause }),
     });
+    if ("tokenFailed" in pushed) return { tokenFailed: pushed.tokenFailed, branch: outcome.branch };
     if (!pushed.pushed) {
       console.error(
         `[${mode}] #${n} push BLOCKED: ${outcome.branch} contains secret material (${pushed.kinds.join(", ")}). ` +
