@@ -134,7 +134,8 @@ services:
   # service provides that locally instead of requiring Headroom Cloud. Profiled
   # rather than always-on because HEADROOM_MODE defaults to "off": most runs never
   # touch it, and pulling+running an idle container for everyone isn't worth it.
-  # Image per https://headroomlabs-ai.github.io/headroom/docker-install/.
+  # Image per https://docs.headroomlabs.ai/docs/docker-install (org renamed from chopratejas;
+  # 0.45.0 matches the headroom-ai npm client in .sandcastle/package.json).
   # ANTHROPIC_API_KEY below is OPTIONAL as of headroom 0.27.0 (verified via
   # source read + a live round trip, see ADR-0023's 2026-07-05 addendum): the
   # proxy classifies CLAUDE_CODE_OAUTH_TOKEN traffic (subscription, ADR-0003)
@@ -143,7 +144,7 @@ services:
   # live LLM call, so no proxy-owned credential is consulted either way. Kept
   # here only in case a future backend/feature genuinely needs it; empty is fine.
   headroom:
-    image: ghcr.io/chopratejas/headroom@sha256:50b85d8e320cfcdf1b38919bb7ae067b93ff7a8de0a93f05b2c1246370200d1c
+    image: ghcr.io/headroomlabs-ai/headroom@sha256:c960d8a9592e38b7a735d528d9c4c806d3f1ff98f12d07a106699f63f4c6601e # v0.45.0
     profiles: ["headroom"]
     # The image's ENTRYPOINT is already ["headroom", "proxy"] (`docker inspect`
     # confirms this) — `command:` supplies only CLI options, never the
@@ -154,6 +155,13 @@ services:
     command: ["--host", "0.0.0.0", "--port", "8787"]
     environment:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # Since 0.4x the proxy refuses `--host 0.0.0.0` unless told the port is
+      # already restricted. It is: published on host loopback only (below), and
+      # the unauthenticated proxy relays with the operator's upstream credentials.
+      HEADROOM_ALLOW_UNAUTHENTICATED_BIND: "1"
+      # Usage beacon is on by default upstream; this repo opts out.
+      HEADROOM_BEACON: "off"
+      DO_NOT_TRACK: "1"
     # Published to the host loopback (not just devcontainer-network) so both
     # a human on the host (`curl localhost:8787/stats`) and the INNER
     # sandbox — a docker-outside-of-docker sibling container on the separate
@@ -163,7 +171,7 @@ services:
     # outer devcontainer service still resolves `headroom` directly by
     # compose DNS for its own one-shot compress() calls.
     ports:
-      - "8787:8787"
+      - "127.0.0.1:8787:8787"
 
 networks:
   # Rename Compose's default network from "<project>_default" to a fixed,

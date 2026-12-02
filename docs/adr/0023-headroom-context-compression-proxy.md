@@ -65,3 +65,14 @@ Changes:
 The probe runs from the outer devcontainer, which reaches `host.docker.internal` the same way the sandboxes do on Docker Desktop. On a Linux host without that alias the probe reports unreachable and compression is disabled. That's the safe direction.
 
 The **Injection point** bullet is also out of date: the base URL is set through the `docker()` provider's `sandboxEnv`, not `claudeCode()`'s `env`, because sandcastle discards the agent provider's env on the `createSandbox()` + `.run()` path (see the comment in `sandbox-runner.ts`).
+
+## Addendum (2026-12-02): image moved to `headroomlabs-ai`, bumped to 0.45.0, bound to loopback
+
+Checked against https://docs.headroomlabs.ai/docs/docker-install and a live container.
+
+- The image now lives at `ghcr.io/headroomlabs-ai/headroom` (the `chopratejas` org was the old home). The compose file was pinned to a 0.27.0 digest while the `headroom-ai` npm client was already `^0.45.0`; both are now 0.45.0 (pinned by digest).
+- 0.45.0 **refuses to start** with `--host 0.0.0.0` unless `HEADROOM_PROXY_TOKEN` is set or `HEADROOM_ALLOW_UNAUTHENTICATED_BIND=1` acknowledges that the runtime restricts the port. Without the acknowledgement a plain image bump would make `--profile headroom up` exit immediately. The compose service sets it and publishes `127.0.0.1:8787:8787` instead of `8787:8787`: the proxy is unauthenticated and relays with the operator's upstream credentials, so it must not listen on the LAN.
+- The usage beacon is on by default upstream; the service sets `HEADROOM_BEACON=off` and `DO_NOT_TRACK=1`.
+- Verified on 0.45.0: `/health` healthy, `/stats` reports `mode: cache`, `POST /v1/compress` accepts the `{messages, model}` body `context-compressor.ts` sends.
+- Not the same thing as `HEADROOM_MODE` here: that variable is this repo's (`off|conservative|aggressive`) and is never passed to the proxy container, whose own `--mode` is `cache` (default, provider prefix-cache friendly) or `token`.
+- Not re-verified: the live Claude Code reverse-proxy path (`ANTHROPIC_BASE_URL`, subscription auth) on 0.45.0. Check it before relying on `HEADROOM_MODE` for a real `/afk` run.
