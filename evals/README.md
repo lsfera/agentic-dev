@@ -70,3 +70,30 @@ Bind mounts must be host paths: run from the path-matched mount (ADR-0011), or s
 `EVALS_HOST_ROOT` to this repository's host path. `EVALS_DOTNET_IMAGE` overrides the image. A
 stale `sandcastle-dotnet:local` (built before the move to SDK 11) fails with `NETSDK1045`:
 rebuild it. Scratch space is `evals/.work/` (gitignored); the NuGet cache is kept there between runs.
+
+## Running the bake-off (#143)
+
+```sh
+# one-time: images pinned to the repo's current Dockerfiles (tag :m0-evals leaves your :local images alone)
+docker build -t sandcastle:m0-evals          -f .sandcastle/docker/Dockerfile .sandcastle/docker
+docker build -t sandcastle-opencode:m0-evals -f .sandcastle/docker/Dockerfile.opencode .sandcastle/docker
+docker build -t sandcastle-dotnet:m0-evals   -f .sandcastle/docker/Dockerfile.dotnet .sandcastle/docker
+docker build -t sandcastle-opencode-dotnet:m0-evals -f evals/docker/Dockerfile.opencode-dotnet \
+  --build-arg DOTNET_IMAGE=sandcastle-dotnet:m0-evals evals/docker      # opencode + .NET SDK
+
+# on the host: Ollama running, base models pulled
+ollama pull qwen3-coder:30b && ollama pull devstral-small-2
+OLLAMA_NUM_PARALLEL=1 ollama serve
+
+# from the path-matched mount (ADR-0011), inside the devcontainer:
+DOCKER_HOST=unix:///var/run/docker-host.sock node evals/run.mjs --agent reference --no-record   # plumbing check, no LLM
+DOCKER_HOST=unix:///var/run/docker-host.sock node evals/run.mjs --only ts-01 --harness opencode # smoke test one run
+DOCKER_HOST=unix:///var/run/docker-host.sock node evals/run.mjs                                 # all 4 combinations x 10 tickets
+node evals/run.mjs --report
+```
+
+`run.mjs` derives `<model>-ctx32k` / `<model>-ctx64k` in Ollama (`num_ctx`), runs the agent in a
+container with only the fixture mounted, then copies the hidden acceptance tests in and scores.
+Rows go to `evals/results/results.jsonl`, raw agent output to `evals/results/transcripts/`.
+Per-run timeout is 20 minutes (`--timeout-min`). Not part of AC-2 and not wired in: Headroom
+(see ADR-0023: it saves paid tokens, and the local tier has none).

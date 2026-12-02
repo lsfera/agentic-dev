@@ -1,0 +1,16 @@
+# opencode + the .NET SDK, for the bake-off's opencode x .NET-ticket runs (#143).
+# The repo's local-tier image (Dockerfile.opencode) has no .NET SDK, and the .NET image has no
+# opencode; the agent must be able to run `dotnet test` itself, so eval-only image combining both.
+# Build:  docker build -t sandcastle-opencode-dotnet:m0-evals -f evals/docker/Dockerfile.opencode-dotnet \
+#           --build-arg DOTNET_IMAGE=sandcastle-dotnet:m0-evals evals/docker
+ARG DOTNET_IMAGE=sandcastle-dotnet:local
+FROM node:26-bookworm@sha256:a267362a914c45558402f13d3060af8fabefaee587799f2bb03f688108779f4d AS node
+FROM ${DOTNET_IMAGE}
+USER root
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && npm install -g opencode-ai@1.19.5
+USER 1654:1654
+ENTRYPOINT ["sleep", "infinity"]
