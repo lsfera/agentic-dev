@@ -13,8 +13,9 @@ not injected into the inner sandboxes — the implementing agent never sees it.
 | List / view / diff / create / merge PRs | `main`, `reviewer-adapter` | Pull requests: write, Contents: write (merge) |
 | Read branch protection / rulesets (merge preflight) | `preflight` | Administration: read (or repo admin) |
 
-Pushing the agent's branch is **not** done with this token: it goes over the devcontainer's
-SSH agent (ADR-0026).
+Fetching and pushing the agent's branch is **not** done with this token: it uses a GitHub App
+installation token (see [Pushes: the author GitHub App](#pushes-the-author-github-app) below).
+The ssh-agent is no longer used by the orchestrator (ADR-0031).
 
 ## Required permissions
 
@@ -58,3 +59,28 @@ settings and re-run the script; there is nothing else to change.
 For a shared or long-lived deployment, a GitHub App installation token (Issues, Pull requests,
 Contents write; Administration read) avoids tying the automation to a person — set it as
 `GH_TOKEN` the same way.
+
+## Pushes: the author GitHub App
+
+The orchestrator fetches and pushes with a short-lived token from a GitHub App installed on this
+one repository, so a run can't reach your other repositories and can't push workflow files. It
+**refuses to start without it** (no ssh or `GH_TOKEN` fallback for pushes).
+
+Create the App (author) with these repository permissions and **no** `workflows` permission:
+Contents: Read and write; Pull requests: Read and write; Issues: Read and write; Metadata: Read.
+Install it on this repository only, and generate a private key. Then set, in
+`.sandcastle/orchestrator.env` (gitignored; never in `.sandcastle/.env`, which sandboxes see):
+
+```sh
+GITHUB_APP_ID=123456
+GITHUB_APP_PRIVATE_KEY_PATH=.sandcastle/github-app.pem   # relative to the repo root, or absolute; mode 600
+```
+
+`.sandcastle/*.pem` is gitignored. The orchestrator mints a token at startup (and refuses to run
+if it can't), refreshes it before the one-hour expiry, and sends it to git through an env var
+scoped to github.com. If a token can't be minted later, the issue being worked is parked with a
+comment (`ready-for-human`, no retry used) and the orchestrator stops; fix the App or key, restart,
+and re-label the issue `ready-for-agent`.
+
+A separate **reviewer** App (Pull requests: write only) is planned for posting reviews (M3); it is
+not used yet. See #148.

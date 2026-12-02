@@ -1,7 +1,7 @@
 # Harden the orchestrator's git calls against sandbox-written repo config
 
-**Status:** Accepted. Implements #173 (follow-up to #147). The App-token push planned for
-#149 builds on this; it changes how the push authenticates, not this hardening.
+**Status:** Accepted. Implements #173 (follow-up to #147). The App-token push (#149) is
+described in the second addendum below.
 
 ## Context
 
@@ -82,3 +82,28 @@ token and private-key shapes):
   summary naming only the kinds.
 
 The PR title and body are built by the orchestrator from the issue, not by the agent.
+
+## Addendum (2026-12-02, #149): App-token push, no ssh-agent
+
+The orchestrator's fetches and pushes no longer use the user's ssh-agent (ADR-0026), whose key
+reaches every repository and can push workflow files. They authenticate with a short-lived
+installation token from an **author GitHub App** installed on this one repository
+(`github-app.ts`):
+
+- The App private key (`GITHUB_APP_PRIVATE_KEY_PATH`, a PEM readable by the orchestrator and
+  never mounted into sandboxes) signs an RS256 JWT (`GITHUB_APP_ID`). The JWT looks up the
+  repo's installation and requests an access token limited to this repository. The token lasts
+  one hour; it is cached and refreshed 5 minutes early, so long runs keep working. The App has
+  no `workflows` permission, so GitHub rejects a push touching `.github/workflows`.
+- The git guard sends the token as `GIT_CONFIG_*` env (`http.https://github.com/.extraheader`),
+  not in args and not in any config file, to the `https://github.com/<owner>/<repo>.git` form
+  of the trusted URL. It drops `SSH_AUTH_SOCK` from every git call.
+- **No fallback.** If the App isn't configured, or a token can't be minted, there is no
+  GH_TOKEN or ssh path:
+  - at startup the orchestrator refuses to run, pointing at `docs/github-token.md`;
+  - before a sandbox starts, or at push time, the issue is parked (comment with marker
+    `<!-- agentic:token-mint-failed -->` and the reason, `ready-for-human`, no retry used, the
+    local branch kept) and the orchestrator stops gracefully (SIGTERM to itself), since nothing
+    else could push either.
+- `gh` calls (issues, PRs, labels) still use `GH_TOKEN`; moving them to the App token is
+  separate.

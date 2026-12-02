@@ -3,9 +3,11 @@
  * entrypoint (src/main.ts) as a subprocess against fake `gh`/`docker`/`git`
  * binaries on PATH. No network, GitHub, Docker or Claude involved.
  */
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -13,6 +15,32 @@ import { fileURLToPath } from "node:url";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "main.ts");
 const TSX = join(dirname(fileURLToPath(import.meta.url)), "..", "node_modules", ".bin", "tsx");
+
+// Startup mints a GitHub App token (#149); serve a fake GitHub API for it.
+const { privateKey: APP_KEY } = generateKeyPairSync("rsa", {
+  modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" },
+});
+const keyDir = mkdtempSync(join(tmpdir(), "afk-appkey-"));
+const KEY_PATH = join(keyDir, "app.pem");
+writeFileSync(KEY_PATH, APP_KEY);
+let installStatus = 200;
+let tokenStatus = 201;
+let shortLivedTokens = false;
+const api = createServer((req, res) => {
+  res.setHeader("content-type", "application/json");
+  if (req.url?.endsWith("/installation")) { res.statusCode = installStatus; res.end(JSON.stringify(installStatus === 200 ? { id: 5 } : { message: "Not Found" })); return; }
+  if (req.url?.endsWith("/access_tokens")) {
+    res.statusCode = tokenStatus;
+    res.end(JSON.stringify(tokenStatus === 201
+      ? { token: "ghs_faketoken", expires_at: new Date(Date.now() + (shortLivedTokens ? 60_000 : 3600_000)).toISOString() }
+      : { message: "Bad credentials" }));
+    return;
+  }
+  res.statusCode = 404; res.end("{}");
+});
+await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
+const API_URL = `http://127.0.0.1:${(api.address() as { port: number }).port}`;
+after(() => { api.close(); rmSync(keyDir, { recursive: true, force: true }); });
 
 /** A temp project: fake bins (logging every call), a git repo, and ready.json. */
 function fixture(readyJson: string) {
@@ -44,6 +72,9 @@ esac`,
     PATH: `${bin}:${process.env.PATH}`,
     HEADROOM_MODE: "off",
     AGENTIC_PUSH_URL: "git@github.com:o/r.git",
+    GITHUB_APP_ID: "4242",
+    GITHUB_APP_PRIVATE_KEY_PATH: KEY_PATH,
+    GITHUB_API_URL: API_URL,
   } as Record<string, string | undefined>;
   delete env.AGENTIC_IN_CONTAINER; // foreground mode
   return { root, work, calls, env };
@@ -99,6 +130,85 @@ test("main loop: a ready issue is claimed; a failed sandbox is re-queued; SIGTER
     assert.match(calls, /gh issue edit 7 --remove-label ready-for-agent/);
     assert.match(calls, /git (-c \S+ )*-c core\.hooksPath=\/dev\/null (-c \S+ )*branch -D agent\/issue-7/);
   } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("main loop: refuses to start when no GitHub App token can be minted (AC-17, no fallback)", async () => {
+  const fx = fixture("[]");
+  installStatus = 404;
+  try {
+    const out = await new Promise<{ code: number | null; text: string }>((resolve) => {
+      const child = spawn(TSX, [MAIN], { cwd: fx.work, env: { ...fx.env, GH_TOKEN: "ghp_fallback_must_not_be_used", SSH_AUTH_SOCK: "/tmp/agent.sock" } });
+      let text = "";
+      child.stdout.on("data", (d) => (text += d));
+      child.stderr.on("data", (d) => (text += d));
+      child.on("close", (code) => resolve({ code, text }));
+    });
+    assert.equal(out.code, 1, out.text);
+    assert.match(out.text, /cannot get a GitHub App token/);
+    assert.match(out.text, /installation/i);
+    assert.ok(!out.text.includes("nothing ready"), "it must not run");
+    assert.ok(!out.text.includes("ghp_fallback"), "the fallback token is never used or printed");
+    const calls = readFileSync(fx.calls, "utf8");
+    assert.ok(!/git .*push|ssh/.test(calls), "no push or ssh attempted");
+  } finally {
+    installStatus = 200;
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("main loop: refuses to start without the GitHub App configured", async () => {
+  const fx = fixture("[]");
+  try {
+    const env = { ...fx.env };
+    delete env.GITHUB_APP_ID;
+    const out = await new Promise<{ code: number | null; text: string }>((resolve) => {
+      const child = spawn(TSX, [MAIN], { cwd: fx.work, env });
+      let text = "";
+      child.stdout.on("data", (d) => (text += d));
+      child.stderr.on("data", (d) => (text += d));
+      child.on("close", (code) => resolve({ code, text }));
+    });
+    assert.equal(out.code, 1, out.text);
+    assert.match(out.text, /GITHUB_APP_ID/);
+    assert.match(out.text, /docs\/github-token\.md/);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("main loop: a token failure after startup parks the issue (no retry used) and stops gracefully (AC-17)", async () => {
+  const fx = fixture('[{"number":7,"labels":[{"name":"ready-for-agent"}],"body":""}]');
+  shortLivedTokens = true; // the startup token is already inside the refresh margin
+  try {
+    const out = await new Promise<{ code: number | null; text: string }>((resolve, reject) => {
+      const child = spawn(TSX, [MAIN], { cwd: fx.work, env: { ...fx.env, GH_TOKEN: "ghp_fallback_must_not_be_used" } });
+      let text = "";
+      const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`timed out:\n${text}`)); }, 45_000);
+      const onData = (d: Buffer) => {
+        text += d;
+        // The startup mint succeeded; from now on GitHub rejects new tokens.
+        if (/with a GitHub App token/.test(text)) tokenStatus = 401;
+      };
+      child.stdout.on("data", onData);
+      child.stderr.on("data", onData);
+      child.on("close", (code) => { clearTimeout(timer); resolve({ code, text }); });
+    });
+    assert.match(out.text, /#7 cannot get a GitHub App token/);
+    assert.match(out.text, /Parking the issue and stopping/);
+    assert.doesNotMatch(out.text, /re-queuing for retry/, "a token failure must not spend a retry");
+    assert.doesNotMatch(out.text, /ghp_fallback/, "GH_TOKEN is never used or printed");
+    assert.equal(out.code, 143, out.text); // graceful SIGTERM stop
+    const calls = readFileSync(fx.calls, "utf8");
+    assert.match(calls, /gh issue comment 7 --body <!-- agentic:token-mint-failed -->/);
+    assert.match(calls, /gh issue edit 7 --add-label ready-for-human/);
+    assert.match(calls, /gh issue edit 7 --remove-label agent:in-progress/);
+    assert.doesNotMatch(calls, /git .*(fetch|push)/, "no network git without a token");
+    assert.doesNotMatch(calls, /docker run/, "no sandbox was started");
+  } finally {
+    shortLivedTokens = false;
+    tokenStatus = 201;
     rmSync(fx.root, { recursive: true, force: true });
   }
 });

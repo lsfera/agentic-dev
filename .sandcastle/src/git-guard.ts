@@ -125,15 +125,23 @@ export const readOriginUrl = (repoRoot: string) => async (): Promise<string | un
 export type GitExec = (file: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv }) => Promise<unknown>;
 
 export interface GitGuard {
-  /** Hardened git in the host repo; fetch/push are config-checked and routed to the trusted URL. */
+  /** Hardened git in the host repo; fetch/push are config-checked, routed to the trusted URL and authenticated. */
   readonly run: GitRun;
   readonly trustedUrl: string;
+  /** Verify a token can be obtained (no-op without `auth`). Rejects with the auth error. */
+  ensureAuth(): Promise<void>;
 }
 
-export function createGitGuard(opts: { repoRoot: string; trustedUrl: string; exec?: GitExec }): GitGuard {
+/** Extra git env (GIT_CONFIG_*) that authenticates network operations; may reject. */
+export type GitAuth = () => Promise<Record<string, string>>;
+
+export function createGitGuard(opts: { repoRoot: string; trustedUrl: string; exec?: GitExec; auth?: GitAuth }): GitGuard {
   const exec: GitExec = opts.exec ?? ((file, args, o) => sh(file, args, o));
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
-  const git = (args: string[]) => exec("git", hardenedGitArgs(args), { cwd: opts.repoRoot, env });
+  // The orchestrator never uses the ssh-agent (#149): drop it from every call.
+  const baseEnv: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  delete baseEnv.SSH_AUTH_SOCK;
+  const git = (args: string[], extraEnv: Record<string, string> = {}) =>
+    exec("git", hardenedGitArgs(args), { cwd: opts.repoRoot, env: { ...baseEnv, ...extraEnv } });
 
   const checkConfig = async () => {
     let out = "";
@@ -151,9 +159,17 @@ export function createGitGuard(opts: { repoRoot: string; trustedUrl: string; exe
   const run: GitRun = async (args) => {
     if (args[0] === "fetch" || args[0] === "push") {
       await checkConfig();
-      return git(routeToTrustedRemote(args, opts.trustedUrl));
+      // Mint (or reuse) the token before touching the network: a failure rejects here.
+      const authEnv = opts.auth ? await opts.auth() : {};
+      return git(routeToTrustedRemote(args, opts.trustedUrl), authEnv);
     }
     return git([...args]);
   };
-  return { run, trustedUrl: opts.trustedUrl };
+  return {
+    run,
+    trustedUrl: opts.trustedUrl,
+    async ensureAuth() {
+      if (opts.auth) await opts.auth();
+    },
+  };
 }

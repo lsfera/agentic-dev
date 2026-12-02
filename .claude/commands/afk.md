@@ -72,6 +72,7 @@ resolved `AGENTIC_*` env without launching.
 ## Optional env
 
 - `AGENTIC_REPO` — `owner/name` (default: the cwd repo's origin)
+- `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY_PATH` — **required**: the author GitHub App the orchestrator fetches and pushes with (ADR-0031, `docs/github-token.md`). Without them it refuses to start; there is no ssh or `GH_TOKEN` fallback for pushes
 - `AGENTIC_PUSH_URL` — authoritative push/fetch URL for the orchestrator (default: `remote.origin.url` read at startup, which must match `AGENTIC_REPO` when set; ADR-0031)
 - `AGENTIC_BASE_BRANCH` — PR base (default: `main`)
 - `AGENTIC_MODEL` — claudeCode model (default: `claude-sonnet-4-6`)

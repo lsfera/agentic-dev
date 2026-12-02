@@ -16,7 +16,7 @@ Records that were fully absorbed by a successor are removed (history is in git):
 | [0002](0002-lean-inner-image-per-project-extension.md) | Inner agentic-sandbox image is sandcastle's lean default, extended per-project | Accepted. The per-project extension mechanism is superseded by ADR-0025. |
 | [0003](0003-subscription-seat-shapes-auth-and-concurrency.md) | A single subscription seat shapes Claude auth injection and concurrency | Accepted. |
 | [0004](0004-inner-sandbox-git-push-via-readonly-ssh.md) | Inner sandboxes push via a read-only SSH key mount | Accepted (design); currently the orchestrator pushes from the outer container, see the status section below and ADR-0026. |
-| [0026](0026-outer-devcontainer-uses-host-ssh-agent.md) | Outer devcontainer authenticates git via the host's ssh-agent, not a ~/.ssh mount | Accepted. Supersedes the `~/.ssh` mount premise noted in ADR-0004. |
+| [0026](0026-outer-devcontainer-uses-host-ssh-agent.md) | Outer devcontainer authenticates git via the host's ssh-agent, not a ~/.ssh mount | Accepted. Supersedes the `~/.ssh` mount premise noted in ADR-0004. The orchestrator no longer uses the ssh-agent (ADR-0031 addendum, #149). |
 
 ## Orchestration and merge policy
 
@@ -31,7 +31,7 @@ Records that were fully absorbed by a successor are removed (history is in git):
 | [0028](0028-effect-4-orchestrator.md) | The orchestrator is built on Effect 4 | Accepted. Supersedes the async/await style of ADR-0005/0019. |
 | [0029](0029-upstream-skills-via-claude-plugin.md) | Install upstream skills as a Claude Code plugin, not a build-time clone | Accepted. Supersedes the skills half of ADR-0017. |
 | [0030](0030-reviewer-in-inner-sandbox.md) | Run the reviewer in a secret-free inner sandbox | Accepted. |
-| [0031](0031-harden-orchestrator-git-against-repo-config.md) | Harden the orchestrator's git calls against sandbox-written repo config | Accepted. |
+| [0031](0031-harden-orchestrator-git-against-repo-config.md) | Harden the orchestrator's git calls against sandbox-written repo config | Accepted. Addenda: no secrets leave for GitHub (#183); App-token push, no ssh-agent (#149). |
 
 ## Devcontainer and images
 
