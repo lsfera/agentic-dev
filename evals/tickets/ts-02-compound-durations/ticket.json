@@ -1,0 +1,7 @@
+{
+  "id": "ts-02-compound-durations",
+  "language": "typescript",
+  "runner": "node",
+  "test": ["npm", "test", "--silent"],
+  "acceptanceDest": "test"
+}

@@ -1,0 +1,7 @@
+{
+  "id": "ts-01-paginate-total-pages",
+  "language": "typescript",
+  "runner": "node",
+  "test": ["npm", "test", "--silent"],
+  "acceptanceDest": "test"
+}

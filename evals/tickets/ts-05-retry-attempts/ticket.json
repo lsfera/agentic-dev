@@ -1,0 +1,7 @@
+{
+  "id": "ts-05-retry-attempts",
+  "language": "typescript",
+  "runner": "node",
+  "test": ["npm", "test", "--silent"],
+  "acceptanceDest": "test"
+}

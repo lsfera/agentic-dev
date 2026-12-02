@@ -1,0 +1,8 @@
+{
+  "id": "dn-03-wordwrap-exact-width",
+  "language": "csharp",
+  "runner": "docker",
+  "image": "sandcastle-dotnet:local",
+  "test": ["dotnet", "test", "--nologo", "-v", "q", "-p:NuGetAudit=false", "-p:UseSharedCompilation=false"],
+  "acceptanceDest": "Tests"
+}

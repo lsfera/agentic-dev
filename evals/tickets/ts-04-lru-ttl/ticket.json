@@ -1,0 +1,7 @@
+{
+  "id": "ts-04-lru-ttl",
+  "language": "typescript",
+  "runner": "node",
+  "test": ["npm", "test", "--silent"],
+  "acceptanceDest": "test"
+}

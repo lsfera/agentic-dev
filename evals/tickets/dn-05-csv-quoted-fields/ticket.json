@@ -1,0 +1,8 @@
+{
+  "id": "dn-05-csv-quoted-fields",
+  "language": "csharp",
+  "runner": "docker",
+  "image": "sandcastle-dotnet:local",
+  "test": ["dotnet", "test", "--nologo", "-v", "q", "-p:NuGetAudit=false", "-p:UseSharedCompilation=false"],
+  "acceptanceDest": "Tests"
+}

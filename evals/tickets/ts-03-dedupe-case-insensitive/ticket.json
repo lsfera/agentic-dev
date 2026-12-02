@@ -1,0 +1,7 @@
+{
+  "id": "ts-03-dedupe-case-insensitive",
+  "language": "typescript",
+  "runner": "node",
+  "test": ["npm", "test", "--silent"],
+  "acceptanceDest": "test"
+}
