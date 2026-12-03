@@ -6,6 +6,7 @@
  *
  * Run: npm test (picks up all *.test.ts files in the test script)
  */
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildAgentInput, isTransientAgentError } from "./sandbox-runner.ts";
@@ -254,4 +255,26 @@ test("agent sandboxes use configured limits when given", () => {
   assert.equal(o.containerUid, 1000);
   assert.equal(o.imageName, "sandcastle:local");
   assert.ok(DEFAULT_SANDBOX_LIMITS);
+});
+
+// The orchestrator runs against other projects (and bakes these prompts into the
+// published image), so an implementer prompt must not assume this repository.
+for (const tier of ["claude", "local"] as const) {
+  test(`${tier} tier prompt assumes no particular project, layout or language`, () => {
+    const text = readFileSync(buildAgentInput({ tier }, STUB_ISSUE).promptFile, "utf8");
+    assert.doesNotMatch(text, /\.sandcastle/, "this repo's layout");
+    assert.doesNotMatch(text, /\bnpm\b/, "one ecosystem's test command");
+    assert.doesNotMatch(text, /\bTypeScript\b/i, "one language");
+    for (const key of ["ISSUE_NUMBER", "ISSUE_TITLE", "ISSUE_BODY", "MEMORY_CONTEXT"]) {
+      assert.ok(text.includes(`{{${key}}}`), `missing {{${key}}}`);
+    }
+    assert.match(text, /<promise>ISSUE_COMPLETE<\/promise>/);
+  });
+}
+
+test("local tier prompt tells the agent where to learn the project's test command", () => {
+  const text = readFileSync(buildAgentInput({ tier: "local" }, STUB_ISSUE).promptFile, "utf8");
+  for (const source of ["AGENTS.md", "CLAUDE.md", "README.md", "Cargo.toml", "package.json"]) {
+    assert.ok(text.includes(source), `should point at ${source}`);
+  }
 });
