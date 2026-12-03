@@ -24,7 +24,7 @@
  * Prior art: mattpocock/sandcastle agent-workflows/review/ pattern (ADR-0020).
  */
 import { Effect } from "effect";
-import { run, claudeCode, Output, StructuredOutputError, type RunResult, type BranchStrategy, type SandboxProvider } from "@ai-hero/sandcastle";
+import { run, claudeCode, Output, StructuredOutputError, type RunResult, type BranchStrategy, type SandboxProvider, type SandboxHooks } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { dirname, join } from "node:path";
 import { readFile } from "node:fs/promises";
@@ -39,6 +39,11 @@ import {
 } from "./review-snapshot.ts";
 
 const _dir = dirname(fileURLToPath(import.meta.url));
+
+/** Shared mount point for vendored upstream skills inside each inner sandbox. */
+const UPSTREAM_SKILLS_SANDBOX_PATH = '/tmp/agentic-upstream-skills';
+/** Reviewer sandboxes receive this upstream skill (ADR-0033). */
+const UPSTREAM_REVIEWER_SKILLS = ['code-review'];
 
 /** Standard Schema-compatible validator for the reviewer's structured output. */
 const reviewOutputSchema = {
@@ -212,11 +217,18 @@ export interface ReviewRunBase {
   readonly sandbox: SandboxProvider;
   readonly cwd: string;
   readonly branchStrategy: BranchStrategy;
+  /** onSandboxReady hooks injected by reviewSandboxRunBase (upstream skills, ADR-0033). */
+  readonly hooks?: SandboxHooks;
 }
 
-/** Build the run() base for a prepared snapshot: docker() + scratch cwd + head strategy. */
+/** Build the run() base for a prepared snapshot: docker() + scratch cwd + head strategy.
+ *  Adds the vendored upstream code-review skill via a read-only bind-mount and an
+ *  onSandboxReady hook that installs it into ~/.claude/skills/ (ADR-0033). */
 export function reviewSandboxRunBase(opts: ReviewerOptions, snap: ReviewSnapshot, oauthToken?: string): ReviewRunBase {
   const c = buildReviewerSandboxConfig(opts, { repoDir: snap.repoDir, oauthToken });
+  const skillCopies = UPSTREAM_REVIEWER_SKILLS
+    .map((n) => `cp -r '${UPSTREAM_SKILLS_SANDBOX_PATH}/${n}' "$HOME/.claude/skills/"`)
+    .join(' && ');
   return {
     sandbox: docker({
       imageName: c.imageName,
@@ -224,7 +236,17 @@ export function reviewSandboxRunBase(opts: ReviewerOptions, snap: ReviewSnapshot
       containerGid: c.containerGid,
       ...(c.network ? { network: c.network } : {}),
       env: c.sandboxEnv,
-      mounts: c.mounts,
+      mounts: [
+        ...c.mounts,
+        // Upstream skills from the orchestrator source; resolved via
+        // import.meta.url so it works from the workspace copy or the baked
+        // image at /opt/agentic-orchestrator (ADR-0033).
+        {
+          hostPath: join(_dir, '..', 'skills', 'upstream'),
+          sandboxPath: UPSTREAM_SKILLS_SANDBOX_PATH,
+          readonly: true as const,
+        },
+      ],
       cpus: c.limits.cpus,
       memory: c.limits.memory,
       pidsLimit: c.limits.pidsLimit,
@@ -233,6 +255,13 @@ export function reviewSandboxRunBase(opts: ReviewerOptions, snap: ReviewSnapshot
     // empty scratch repo, never the host repo or the snapshot.
     cwd: snap.workDir,
     branchStrategy: { type: "head" },
+    hooks: {
+      sandbox: {
+        onSandboxReady: [
+          { command: `mkdir -p "$HOME/.claude/skills" && ${skillCopies}` },
+        ],
+      },
+    },
   };
 }
 

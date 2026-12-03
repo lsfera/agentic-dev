@@ -171,6 +171,9 @@ export interface AgentInput {
    * agent process. This field is the one that actually reaches the container.
    */
   readonly sandboxEnv?: Record<string, string>;
+  /** Extra bind-mounts for the sandbox container (passed to docker()'s `mounts`).
+   *  Used to expose the vendored upstream skills directory (ADR-0033). */
+  readonly mounts?: ReadonlyArray<{ readonly hostPath: string; readonly sandboxPath: string; readonly readonly?: boolean }>;
 }
 
 export interface IssueInput {
@@ -178,6 +181,12 @@ export interface IssueInput {
   readonly title: string;
   readonly body: string;
 }
+
+/** Mount point inside every inner sandbox for the vendored upstream skills. */
+export const UPSTREAM_SKILLS_SANDBOX_PATH = '/tmp/agentic-upstream-skills';
+
+/** Implementer sandboxes receive these four upstream skills (ADR-0033). */
+const UPSTREAM_IMPLEMENTER_SKILLS = ['tdd', 'diagnosing-bugs', 'codebase-design', 'domain-modeling'];
 
 /** Parse a comma-separated SANDCASTLE_SKILLS_DIR value into an ordered list
  *  of trimmed, non-empty directory paths. */
@@ -203,6 +212,15 @@ function skillsInstall(dir: string): { copy: string; hook: SandboxReadyHook } {
   };
 }
 
+/** Pure: an onSandboxReady hook that copies each named skill from the upstream
+ *  mount (UPSTREAM_SKILLS_SANDBOX_PATH) into ~/.claude/skills/ (ADR-0033). */
+function upstreamSkillsHook(skillNames: string[]): SandboxReadyHook {
+  const copies = skillNames
+    .map((n) => `cp -r '${UPSTREAM_SKILLS_SANDBOX_PATH}/${n}' "$HOME/.claude/skills/"`)
+    .join(' && ');
+  return { command: `mkdir -p "$HOME/.claude/skills" && ${copies}` };
+}
+
 /** Pure: the docker() options for an agent sandbox, including resource limits (#151). */
 export function buildAgentDockerOptions(opts: RunnerOptions, agentInput: AgentInput) {
   const limits = opts.limits ?? DEFAULT_SANDBOX_LIMITS;
@@ -212,6 +230,7 @@ export function buildAgentDockerOptions(opts: RunnerOptions, agentInput: AgentIn
     containerGid: opts.containerGid ?? 1000,
     ...(agentInput.network ? { network: agentInput.network } : {}),
     ...(agentInput.sandboxEnv ? { env: agentInput.sandboxEnv } : {}),
+    ...(agentInput.mounts ? { mounts: agentInput.mounts } : {}),
     cpus: limits.cpus,
     memory: limits.memory,
     pidsLimit: limits.pidsLimit,
@@ -229,12 +248,28 @@ export function buildAgentInput(
   memoryContext?: string,
 ): AgentInput {
   const base = buildTierInput(opts, issue, memoryContext);
-  if (!opts.skillsDir) return base;
-  const installs = parseSkillsDirs(opts.skillsDir).map(skillsInstall);
+  const userInstalls = opts.skillsDir ? parseSkillsDirs(opts.skillsDir).map(skillsInstall) : [];
+  const allCopies = [...(base.copyToWorktree ?? []), ...userInstalls.map((i) => i.copy)];
+  // Upstream skills mount: resolved via import.meta.url so the same absolute
+  // path works whether the orchestrator runs from the workspace copy or the
+  // baked image at /opt/agentic-orchestrator (ADR-0033).
   return {
     ...base,
-    copyToWorktree: [...(base.copyToWorktree ?? []), ...installs.map((i) => i.copy)],
-    onSandboxReady: [...(base.onSandboxReady ?? []), ...installs.map((i) => i.hook)],
+    mounts: [
+      ...(base.mounts ?? []),
+      {
+        hostPath: join(_dir, '..', 'skills', 'upstream'),
+        sandboxPath: UPSTREAM_SKILLS_SANDBOX_PATH,
+        readonly: true as const,
+      },
+    ],
+    // Upstream hooks first so SANDCASTLE_SKILLS_DIR wins on a name clash.
+    onSandboxReady: [
+      upstreamSkillsHook(UPSTREAM_IMPLEMENTER_SKILLS),
+      ...(base.onSandboxReady ?? []),
+      ...userInstalls.map((i) => i.hook),
+    ],
+    copyToWorktree: allCopies.length > 0 ? allCopies : undefined,
   };
 }
 

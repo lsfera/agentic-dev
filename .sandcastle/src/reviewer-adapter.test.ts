@@ -167,3 +167,43 @@ test("review prompt references domain doc locations (optional)", () => {
   assert.ok(text.includes("GLOSSARY.md"), `missing GLOSSARY.md reference`);
   assert.ok(text.includes("docs/adr"), `missing docs/adr reference`);
 });
+
+// ─── upstream vendored skills for the reviewer (ADR-0033) ────────────────────
+// reviewSandboxRunBase calls docker() which validates that hostPaths exist.
+// Reuse the actual repo root (which does have the skills directory) and a
+// real scratch dir for workDir — no git init needed for the pure config check.
+import { reviewSandboxRunBase } from "./reviewer-adapter.ts";
+import { mkdirSync } from "node:fs";
+import { dirname as _dn, join as pathJoin } from "node:path";
+import { fileURLToPath as ftu } from "node:url";
+import { execFileSync } from "node:child_process";
+
+const _testDir = _dn(ftu(import.meta.url));
+// Point repoDir at a real directory (the .sandcastle/src directory itself works
+// as a stand-in; docker() only checks existence, not git status).
+const SNAP_REPO_DIR = _testDir;
+// workDir must be a real directory; git init is required for the head strategy.
+const SNAP_WORK_DIR = pathJoin(_testDir, "../../.sandcastle/review/adr0033-test-work");
+mkdirSync(SNAP_WORK_DIR, { recursive: true });
+try { execFileSync("git", ["init", "--quiet", "--template=", "--initial-branch=review", SNAP_WORK_DIR]); } catch { /* already a repo */ }
+
+const STUB_SNAP_REAL = {
+  root: pathJoin(_testDir, "../../.sandcastle/review/adr0033-test-work"),
+  repoDir: SNAP_REPO_DIR,
+  workDir: SNAP_WORK_DIR,
+};
+
+test("reviewer sandbox gets the upstream code-review skill via a mount (ADR-0033)", () => {
+  const base = reviewSandboxRunBase({}, STUB_SNAP_REAL);
+  // hooks must carry an onSandboxReady that installs code-review
+  assert.ok(base.hooks?.sandbox?.onSandboxReady, "reviewer must have an onSandboxReady hook");
+  const cmds = base.hooks!.sandbox!.onSandboxReady!.map((h) => h.command).join("\n");
+  assert.match(cmds, /code-review/);
+  assert.doesNotMatch(cmds, /\btdd\b/); // implementer-only skill, not for reviewer
+});
+
+test("reviewer's onSandboxReady hook installs into ~/.claude/skills", () => {
+  const base = reviewSandboxRunBase({}, STUB_SNAP_REAL);
+  const cmds = base.hooks!.sandbox!.onSandboxReady!.map((h) => h.command).join("\n");
+  assert.match(cmds, /\.claude\/skills/);
+});

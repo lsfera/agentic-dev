@@ -55,4 +55,5 @@ Records that were fully absorbed by a successor are removed (history is in git):
 | [0023](0023-headroom-context-compression-proxy.md) | Headroom context-compression proxy | Accepted. |
 | [0024](0024-sandcastle-is-not-a-language-constraint.md) | Sandcastle is not a language constraint — no engine change for multi-language support | Accepted. |
 | [0025](0025-per-language-skills-via-onsandboxready.md) | Inject per-language skills via onSandboxReady, not per-language Dockerfiles | Accepted and implemented (`SANDCASTLE_SKILLS_DIR`). |
+| [0033](0033-vendor-upstream-skills-for-inner-sandboxes.md) | Vendor a pinned subset of upstream skills for inner sandboxes | Accepted. Extends ADR-0025. |
 
