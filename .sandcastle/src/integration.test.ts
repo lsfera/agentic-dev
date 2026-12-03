@@ -21,7 +21,8 @@ import { ReviewerAdapter, withReviewSandbox, REVIEW_SANDBOX_DIR } from "./review
 import { run, type AgentProvider } from "@ai-hero/sandcastle";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const enabled = !!process.env.SANDCASTLE_INTEGRATION;
@@ -78,15 +79,42 @@ test(
   "review-gate: pass-2 extract round-trips to a non-null verdict",
   { skip: enabled ? false : "set SANDCASTLE_INTEGRATION=1 (Docker required)" },
   async () => {
-    // Use the review-gate PR branch as the target — it has real code changes.
-    const reviewer = new ReviewerAdapter({ cwd: repoRoot });
-    const result = await Effect.runPromise(reviewer.review({
-      issueNumber: 82,
-      issueTitle: "AI review gate non-functional: pass-2 extraction crashes",
-      issueBody: "The AI review gate never produces a real verdict because the extraction pass crashes deterministically.",
-      branch: "agent/issue-82-review-gate",
-      prNumber: 85,
-    }));
+    // The reviewer needs a branch with a real diff. It used to point at a PR branch
+    // (agent/issue-82-review-gate) that was deleted after merge, so the test rotted. Build a
+    // throwaway local branch instead: the review snapshot clones this repo, so a local branch is
+    // what `origin/<branch>` resolves to there. Made in a temporary worktree so the developer's
+    // checkout and index are never touched.
+    const branch = "agent/issue-9182-review-gate-fixture";
+    const wt = mkdtempSync(join(tmpdir(), "review-gate-fixture-"));
+    const git = (cwd: string, ...a: string[]) =>
+      execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=fixture", "-c", "user.email=fixture@localhost", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const cleanup = () => {
+      try { git(repoRoot, "worktree", "remove", "--force", wt); } catch { /* already gone */ }
+      try { git(repoRoot, "branch", "-D", branch); } catch { /* not created */ }
+      rmSync(wt, { recursive: true, force: true });
+    };
+    cleanup();
+    let result;
+    try {
+      git(repoRoot, "worktree", "add", "-q", "-b", branch, wt, "HEAD");
+      writeFileSync(
+        join(wt, "docs", "review-gate-fixture.md"),
+        "# Review gate fixture\n\nA small documentation-only change so the reviewer has a real diff.\nThe retry limit is two attempts per issue.\n",
+      );
+      git(wt, "add", "docs/review-gate-fixture.md");
+      git(wt, "commit", "-q", "-m", "docs: add a review gate fixture note (#9182)");
+
+      const reviewer = new ReviewerAdapter({ cwd: repoRoot });
+      result = await Effect.runPromise(reviewer.review({
+        issueNumber: 9182,
+        issueTitle: "Add a short note about the retry limit",
+        issueBody: "Add a documentation note that states the retry limit.",
+        branch,
+        prNumber: 9182,
+      }));
+    } finally {
+      cleanup();
+    }
 
     // A genuine review should return the validated ReviewOutput (not null). The
     // verdict itself is real judgment on the branch's diff and may legitimately
