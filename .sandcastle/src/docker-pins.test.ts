@@ -194,3 +194,18 @@ test("publish-devcontainer rebuilds when a source baked into the image changes",
   assert.ok(paths.includes(".sandcastle/**"));
   assert.ok(paths.includes(".claude/commands/**"), "the image bakes .claude/commands");
 });
+
+// ─── Renovate sees every version pinned through a build ARG ──────────────────
+
+test("every CLI version pinned in a sandbox Dockerfile is matched by the Renovate regex manager", () => {
+  const renovate = JSON.parse(readFile(join(root, "renovate.json"))) as { customManagers: { matchStrings: string[] }[] };
+  const matcher = new RegExp(renovate.customManagers[0]!.matchStrings[0]!, "g");
+  const found = sandcastleDockerfiles().flatMap((file) =>
+    [...readFile(file).matchAll(matcher)].map((m) => m.groups!.depName!),
+  );
+  assert.ok(found.includes("opencode-ai"), "opencode must be tracked");
+  assert.equal(found.filter((n) => n === "@anthropic-ai/claude-code").length, 2);
+  for (const file of sandcastleDockerfiles()) {
+    assert.doesNotMatch(readFile(file), /npm install -g [^\n$]*@\d+\.\d+\.\d+/, `${file}: pin through an annotated ARG`);
+  }
+});

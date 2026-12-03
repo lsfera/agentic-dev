@@ -13,12 +13,12 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Claude Code version pinned for the native installer in the sandbox images",
+      "description": "CLI versions pinned through annotated build args in the sandbox images",
       "managerFilePatterns": [
         "/^\\.sandcastle/docker/Dockerfile[^/]*$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\nARG CLAUDE_CODE_VERSION=(?<currentValue>\\S+)"
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\nARG [A-Z_]+_VERSION=(?<currentValue>\\S+)"
       ]
     }
   ]

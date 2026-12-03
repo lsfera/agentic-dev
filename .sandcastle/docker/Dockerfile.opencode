@@ -18,13 +18,12 @@ RUN groupmod -o -g $AGENT_GID node && usermod -o -u $AGENT_UID -g $AGENT_GID -d 
 # and is accessible by the agent user without PATH changes). The npm package is
 # published as "opencode-ai"; it installs the `opencode` binary.
 #
-# Pinned: sandcastle 0.10.0's opencode adapter emits
-#   `opencode run --format json --model <m> <prompt>` (positional prompt).
-# 1.17.9 is the version verified to accept that exact CLI shape and drive the
-# host-Ollama tier (edit/read/edit tool loop confirmed). Leaving this unpinned
-# (`latest`) lets a rebuild silently pull a release with a different CLI surface,
-# diverging from what was tested. Bump deliberately + re-verify.
-RUN npm install -g opencode-ai@1.19.5
+# Pinned: sandcastle's opencode adapter depends on the CLI's `run --format json`
+# surface, so a rebuild must not silently pull another release. Before merging a
+# bump, re-verify a run against the host Ollama (edit/read/bash tool loop).
+# renovate: datasource=npm depName=opencode-ai
+ARG OPENCODE_VERSION=1.19.6
+RUN npm install -g opencode-ai@${OPENCODE_VERSION}
 
 # Label-scoped orphan sweep (#8/#19): both inner-image variants must carry this
 # so sweepOrphanedSandboxes() can reap crashed local-tier sandboxes too.
