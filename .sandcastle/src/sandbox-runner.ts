@@ -128,10 +128,10 @@ export interface RunnerOptions {
    *  A no-op in the devcontainer, where the user is already 1000. */
   readonly containerUid?: number;
   readonly containerGid?: number;
-  /** Directory of Claude Code skills (SKILL.md folders) to install into the
-   *  inner sandbox's ~/.claude/skills before the agent starts (ADR-0025;
-   *  env SANDCASTLE_SKILLS_DIR). Must be relative to `cwd` (the repo root):
-   *  sandcastle's copyToWorktree only copies host-relative paths. */
+  /** Directory (or comma-separated list of directories) of Claude Code skills
+   *  (SKILL.md folders) to install into the inner sandbox's ~/.claude/skills
+   *  before the agent starts (ADR-0025; env SANDCASTLE_SKILLS_DIR). Each entry
+   *  must be relative to `cwd` (the repo root). Later entries win on name clash. */
   readonly skillsDir?: string;
   /** CPU / memory / pids caps for every sandbox (#151). Default: DEFAULT_SANDBOX_LIMITS. */
   readonly limits?: SandboxLimits;
@@ -179,6 +179,12 @@ export interface IssueInput {
   readonly body: string;
 }
 
+/** Parse a comma-separated SANDCASTLE_SKILLS_DIR value into an ordered list
+ *  of trimmed, non-empty directory paths. */
+function parseSkillsDirs(val: string): string[] {
+  return val.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
 /** Pure: the copyToWorktree entry + onSandboxReady step that install a skills
  *  directory into ~/.claude/skills (ADR-0025). Reuses the same hook pair as the
  *  local tier's opencode.json relocation. */
@@ -224,11 +230,11 @@ export function buildAgentInput(
 ): AgentInput {
   const base = buildTierInput(opts, issue, memoryContext);
   if (!opts.skillsDir) return base;
-  const { copy, hook } = skillsInstall(opts.skillsDir);
+  const installs = parseSkillsDirs(opts.skillsDir).map(skillsInstall);
   return {
     ...base,
-    copyToWorktree: [...(base.copyToWorktree ?? []), copy],
-    onSandboxReady: [...(base.onSandboxReady ?? []), hook],
+    copyToWorktree: [...(base.copyToWorktree ?? []), ...installs.map((i) => i.copy)],
+    onSandboxReady: [...(base.onSandboxReady ?? []), ...installs.map((i) => i.hook)],
   };
 }
 

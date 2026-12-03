@@ -20,8 +20,9 @@
  *                             own default — only needed when a custom image renames its
  *                             user to a different UID, e.g. the dotnet SDK base's 1654)
  *   SANDCASTLE_CONTAINER_GID  matching GID (default: 1000)
- *   SANDCASTLE_SKILLS_DIR     repo-relative dir of Claude skills to install into the inner
- *                             sandbox's ~/.claude/skills (ADR-0025)
+ *   SANDCASTLE_SKILLS_DIR     comma-separated list of repo-relative dirs of Claude skills to
+ *                             install into the inner sandbox's ~/.claude/skills in order;
+ *                             later entries win on a name clash (ADR-0025)
  *   AGENTIC_REQUIRE_BRANCH_PROTECTION  =1 refuses /afk start when the base branch has no required
  *                             status checks (default: warn). AGENTIC_SKIP_PROTECTION_CHECK=1 disables.
  *   WEBHOOK_SIGNATURE_STRICT  =1 drops smee deliveries without a verified HMAC (default: advisory,
