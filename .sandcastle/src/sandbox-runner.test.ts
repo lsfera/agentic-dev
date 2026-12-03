@@ -17,14 +17,14 @@ test("default tier uses claude-code agent with sandcastle:local image", () => {
   const input = buildAgentInput({}, STUB_ISSUE);
   assert.equal(input.agent.name, "claude-code");
   assert.equal(input.imageName, "sandcastle:local");
-  assert.equal(input.copyToWorktree, undefined);
+  assert.equal(input.copyToWorktree, undefined); // upstream skills use a mount, not copyToWorktree
 });
 
 test("explicit claude tier uses claude-code agent", () => {
   const input = buildAgentInput({ tier: "claude" }, STUB_ISSUE);
   assert.equal(input.agent.name, "claude-code");
   assert.equal(input.imageName, "sandcastle:local");
-  assert.equal(input.copyToWorktree, undefined);
+  assert.equal(input.copyToWorktree, undefined); // upstream skills use a mount, not copyToWorktree
 });
 
 test("local tier uses opencode agent with sandcastle-opencode:local image", () => {
@@ -51,9 +51,15 @@ test("local tier installs opencode config into the global config dir", () => {
   assert.match(cmds, /opencode\.json/, "must install the opencode.json config");
 });
 
-test("claude tier has no onSandboxReady hook", () => {
+test("claude tier gets upstream implementer skills via onSandboxReady (ADR-0033)", () => {
   const input = buildAgentInput({ tier: "claude" }, STUB_ISSUE);
-  assert.equal(input.onSandboxReady, undefined);
+  assert.ok(Array.isArray(input.onSandboxReady), "onSandboxReady should be an array");
+  const cmds = input.onSandboxReady!.map((h) => h.command).join("\n");
+  assert.match(cmds, /tdd/);
+  assert.match(cmds, /diagnosing-bugs/);
+  assert.match(cmds, /codebase-design/);
+  assert.match(cmds, /domain-modeling/);
+  assert.doesNotMatch(cmds, /code-review/); // reviewer-only skill, not for implementer
 });
 
 test("claude tier respects custom imageName", () => {
@@ -198,12 +204,12 @@ test("isTransientAgentError: false for a non-Error thrown value", () => {
   assert.equal(isTransientAgentError("just a string"), false);
 });
 
-// --- SANDCASTLE_SKILLS_DIR (ADR-0025) ---------------------------------------
+// --- SANDCASTLE_SKILLS_DIR (ADR-0025) + upstream vendored skills (ADR-0033) --
 
-test("no skillsDir → claude tier adds no copy or hook", () => {
+test("no skillsDir → claude tier has no copyToWorktree but always has upstream skills hook", () => {
   const input = buildAgentInput({}, STUB_ISSUE);
-  assert.equal(input.copyToWorktree, undefined);
-  assert.equal(input.onSandboxReady, undefined);
+  assert.equal(input.copyToWorktree, undefined); // upstream skills use mount, not copyToWorktree
+  assert.ok(Array.isArray(input.onSandboxReady), "upstream skills hook always present");
 });
 
 test("skillsDir is copied to the worktree and installed into ~/.claude/skills", () => {
@@ -224,7 +230,8 @@ test("skillsDir composes with the local tier's opencode.json hook", () => {
 
 test("skillsDir with a quote is shell-escaped", () => {
   const input = buildAgentInput({ skillsDir: "it's" }, STUB_ISSUE);
-  assert.match(input.onSandboxReady![0].command, /'it'\\''s'/);
+  // upstream hook is at [0]; user skills hook is at [1]
+  assert.match(input.onSandboxReady![1].command, /'it'\\''s'/);
 });
 
 test("absolute or parent-relative skillsDir is rejected", () => {
@@ -239,9 +246,10 @@ test("comma-separated skillsDirs installs all dirs into copyToWorktree", () => {
 
 test("comma-separated skillsDirs adds an onSandboxReady hook per dir in order", () => {
   const input = buildAgentInput({ skillsDir: "skills/a,skills/b" }, STUB_ISSUE);
-  assert.equal(input.onSandboxReady!.length, 2);
-  assert.match(input.onSandboxReady![0].command, /skills\/a/);
-  assert.match(input.onSandboxReady![1].command, /skills\/b/);
+  // upstream hook [0] + user skills/a [1] + user skills/b [2]
+  assert.equal(input.onSandboxReady!.length, 3);
+  assert.match(input.onSandboxReady![1].command, /skills\/a/);
+  assert.match(input.onSandboxReady![2].command, /skills\/b/);
 });
 
 test("whitespace around commas in skillsDirs is stripped", () => {
@@ -264,6 +272,37 @@ test("any absolute entry in a comma-separated skillsDirs list is rejected", () =
 
 test("any parent-traversal entry in a comma-separated skillsDirs list is rejected", () => {
   assert.throws(() => buildAgentInput({ skillsDir: "skills/ok,../bad" }, STUB_ISSUE), /relative/);
+});
+
+// ─── upstream vendored skills (ADR-0033) ─────────────────────────────────────
+import { UPSTREAM_SKILLS_SANDBOX_PATH } from "./sandbox-runner.ts";
+
+test("implementer sandbox always gets the upstream skills mount", () => {
+  for (const tier of ["claude", "local"] as const) {
+    const input = buildAgentInput({ tier }, STUB_ISSUE);
+    assert.ok(Array.isArray(input.mounts), `${tier}: mounts should be an array`);
+    const upstreamMount = input.mounts!.find((m) => m.sandboxPath === UPSTREAM_SKILLS_SANDBOX_PATH);
+    assert.ok(upstreamMount, `${tier}: upstream skills mount missing`);
+    assert.ok(upstreamMount!.readonly, `${tier}: upstream skills mount must be read-only`);
+    assert.ok(upstreamMount!.hostPath.endsWith("skills/upstream"), `${tier}: host path should end with skills/upstream`);
+  }
+});
+
+test("upstream skills hook runs BEFORE SANDCASTLE_SKILLS_DIR hooks (upstream first, user last)", () => {
+  const input = buildAgentInput({ skillsDir: "project/skills" }, STUB_ISSUE);
+  assert.ok(input.onSandboxReady!.length >= 2, "should have at least upstream + user hooks");
+  const upstreamHook = input.onSandboxReady![0];
+  const userHook = input.onSandboxReady![input.onSandboxReady!.length - 1];
+  assert.match(upstreamHook.command, new RegExp(UPSTREAM_SKILLS_SANDBOX_PATH), "first hook must be upstream");
+  assert.match(userHook.command, /project\/skills/, "last hook must be user skills");
+});
+
+test("upstream skills mount is passed through to buildAgentDockerOptions", () => {
+  const input = buildAgentInput({}, STUB_ISSUE);
+  const o = buildAgentDockerOptions({}, input);
+  assert.ok(Array.isArray((o as Record<string, unknown>).mounts), "docker options should include mounts");
+  const mounts = (o as Record<string, unknown>).mounts as Array<{ sandboxPath: string }>;
+  assert.ok(mounts.some((m) => m.sandboxPath === UPSTREAM_SKILLS_SANDBOX_PATH), "upstream mount must reach docker()");
 });
 
 // ─── resource limits (#151) ─────────────────────────────────────────────────
