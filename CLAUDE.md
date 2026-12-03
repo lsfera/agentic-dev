@@ -64,6 +64,10 @@ starts as a background job, freeing the interactive Claude session immediately:
 The orchestrator writes to `.sandcastle/logs/<mode>-<timestamp>.log` and saves
 its PID in `.sandcastle/<mode>.pid`. To monitor or stop it:
 
+Each running sandbox reports there as it works (`[#<N> implement] …`, `[#<N> review] …`, and
+`still running, no output for <n>m` during silences); the full agent output stays in
+`.sandcastle/logs/agent-*.log`.
+
 ```sh
 # Tail the live log (Ctrl-C to stop tailing; orchestrator keeps running)
 tail -f .sandcastle/logs/afk-*.log

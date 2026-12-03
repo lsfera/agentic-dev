@@ -33,6 +33,8 @@ import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
 import { retryEffect } from "./retry.ts";
 import { SandboxError } from "./errors.ts";
+import { progressReporter, runLogging } from "./progress.ts";
+import type { KnownSecret } from "./secret-scan.ts";
 
 const _dir = dirname(fileURLToPath(import.meta.url));
 
@@ -133,6 +135,8 @@ export interface RunnerOptions {
   readonly skillsDir?: string;
   /** CPU / memory / pids caps for every sandbox (#151). Default: DEFAULT_SANDBOX_LIMITS. */
   readonly limits?: SandboxLimits;
+  /** Values never to be echoed in progress lines on stdout (progress.ts). */
+  readonly knownSecrets?: readonly KnownSecret[];
 }
 
 /** A command to run inside the sandbox once it is ready (sandcastle's
@@ -330,6 +334,11 @@ export class SandboxRunner {
 
     return Effect.scoped(
       Effect.gen(function* () {
+        // Acquired first, so a slow sandbox boot is reported as still running too.
+        const progress = yield* Effect.acquireRelease(
+          Effect.sync(() => progressReporter({ label: `#${issue.number} implement`, known: opts.knownSecrets })),
+          (p) => Effect.sync(p.stop),
+        );
         const sandbox = yield* sandboxResource;
 
         // Resolve compression callback once (off by default — set HEADROOM_MODE=conservative or
@@ -350,6 +359,7 @@ export class SandboxRunner {
               name: `issue-${issue.number}`,
               maxIterations: opts.maxIterations ?? 12,
               completionSignal: COMPLETION_SIGNAL,
+              logging: runLogging(opts.cwd ?? process.cwd(), branch, `issue-${issue.number}`, progress),
               ...promptInput,
             }),
           catch: (e) => e,
