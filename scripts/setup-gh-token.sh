@@ -4,6 +4,7 @@
 #   scripts/setup-gh-token.sh                  # default: reuse your `gh auth token` (quick, broad)
 #   scripts/setup-gh-token.sh --fine-grained   # guided: least-privilege, repo-scoped PAT (recommended)
 #   scripts/setup-gh-token.sh --check          # verify the token already in the env file
+#   scripts/setup-gh-token.sh --apps           # verify the author + reviewer GitHub Apps (exit 0 only if both are right)
 #
 # Options: --repo owner/name   (default: the current repo)
 #          --env-file PATH     (default: .sandcastle/orchestrator.env)
@@ -21,9 +22,10 @@ while [ $# -gt 0 ]; do
     --from-gh) MODE=from-gh ;;
     --fine-grained) MODE=fine-grained ;;
     --check) MODE=check ;;
+    --apps) MODE=apps ;;
     --repo) REPO="${2:?--repo needs owner/name}"; shift ;;
     --env-file) ENV_FILE="${2:?--env-file needs a path}"; shift ;;
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -105,6 +107,14 @@ summary() {
 }
 
 case "$MODE" in
+  apps)
+    # Both Apps must exist, be installed on $REPO only, and hold exactly the documented
+    # permissions (docs/github-token.md). Ids and key paths come from the env file; nothing is printed.
+    command -v node >/dev/null || { echo "node is required" >&2; exit 1; }
+    [ -f "$ENV_FILE" ] || { echo "  ✘ $ENV_FILE not found (copy .sandcastle/orchestrator.env.example)" >&2; exit 1; }
+    echo "Checking the GitHub Apps on $REPO"
+    set -a; . "$ENV_FILE"; set +a
+    AGENTIC_REPO_ROOT="$PWD" exec node .sandcastle/src/check-apps.ts "$REPO" ;;
   check)
     check_token "$(read_env_token)"; summary ;;
   from-gh)

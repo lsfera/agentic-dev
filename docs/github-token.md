@@ -60,15 +60,58 @@ For a shared or long-lived deployment, a GitHub App installation token (Issues, 
 Contents write; Administration read) avoids tying the automation to a person — set it as
 `GH_TOKEN` the same way.
 
+## The two GitHub Apps
+
+The factory uses two Apps, both installed on this repository **only** (nothing else the maintainer
+owns is reachable). Creating and installing them is manual; `scripts/setup-gh-token.sh --apps`
+then verifies the result.
+
+| App | Used for | Repository permissions (exactly) |
+|---|---|---|
+| **author** (`agentic-dev-author`) | the orchestrator's fetch and push of agent branches | Contents: read and write. Pull requests: read and write. Issues: read and write. Metadata: read (automatic). **No `workflows`**, so a push touching `.github/workflows` is rejected by GitHub. |
+| **reviewer** (`agentic-dev-reviewer`) | posting PR reviews (wired in M3, not used yet) | Pull requests: read and write. Metadata: read (automatic). Nothing else: no contents, no issues. |
+
+### Create and install each App
+
+For each App, as the repository owner:
+
+1. GitHub → Settings → Developer settings → GitHub Apps → **New GitHub App**.
+2. Name it as in the table (names are global; add a suffix if taken). Homepage URL: this repository's URL.
+3. **Uncheck Webhook → Active** (the orchestrator polls; no webhook is needed).
+4. Set the repository permissions from the table and nothing else (no organisation or account permissions, no events). Under *Where can this GitHub App be installed?* choose **Only on this account**.
+5. Create it, note the **App ID**, then **Generate a private key** (a `.pem` file downloads).
+6. **Install App** → your account → **Only select repositories** → this repository.
+7. Move the key to `.sandcastle/github-app.pem` (author) or `.sandcastle/github-reviewer-app.pem` (reviewer), `chmod 600` it, and put the ids and paths in `.sandcastle/orchestrator.env` (gitignored; never in `.sandcastle/.env`, which sandboxes see):
+
+```sh
+GITHUB_APP_ID=…
+GITHUB_APP_PRIVATE_KEY_PATH=.sandcastle/github-app.pem
+GITHUB_REVIEWER_APP_ID=…
+GITHUB_REVIEWER_APP_PRIVATE_KEY_PATH=.sandcastle/github-reviewer-app.pem
+```
+
+`.sandcastle/*.pem` is gitignored. Keys and ids live only in these files (TR-4).
+
+### Verify
+
+```sh
+scripts/setup-gh-token.sh --apps
+```
+
+It signs in as each App with its key and exits 0 only if **both** are installed on this repository
+with exactly the permissions above, on "Only select repositories" and on no other repository.
+Otherwise it exits non-zero and names each problem, for example `unexpected permission workflows`,
+`also installed on: owner/other`, `the App is not installed on owner/repo`, or
+`GITHUB_REVIEWER_APP_ID not set`. It reads, and mints one installation token per App; it changes
+nothing on GitHub, and prints no key or token.
+
 ## Pushes: the author GitHub App
 
 The orchestrator fetches and pushes with a short-lived token from a GitHub App installed on this
 one repository, so a run can't reach your other repositories and can't push workflow files. It
 **refuses to start without it** (no ssh or `GH_TOKEN` fallback for pushes).
 
-Create the App (author) with these repository permissions and **no** `workflows` permission:
-Contents: Read and write; Pull requests: Read and write; Issues: Read and write; Metadata: Read.
-Install it on this repository only, and generate a private key. Then set, in
+Create the author App as described above, then set, in
 `.sandcastle/orchestrator.env` (gitignored; never in `.sandcastle/.env`, which sandboxes see):
 
 ```sh
@@ -82,5 +125,5 @@ scoped to github.com. If a token can't be minted later, the issue being worked i
 comment (`ready-for-human`, no retry used) and the orchestrator stops; fix the App or key, restart,
 and re-label the issue `ready-for-agent`.
 
-A separate **reviewer** App (Pull requests: write only) is planned for posting reviews (M3); it is
-not used yet. See #148.
+The **reviewer** App (Pull requests: write only) is for posting reviews (M3); the orchestrator does not
+use it yet, but `--apps` already verifies it.
