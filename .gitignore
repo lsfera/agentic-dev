@@ -10,6 +10,7 @@ ws/
 .sandcastle/logs/
 .sandcastle/worktrees/
 .sandcastle/review/
+.sandcastle/upstream-skills/
 .sandcastle/*.pem
 
 # Local issue-tracker scratch files (docs/agents/issue-tracker.md)

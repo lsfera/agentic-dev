@@ -173,12 +173,15 @@ test("review prompt references domain doc locations (optional)", () => {
 // Reuse the actual repo root (which does have the skills directory) and a
 // real scratch dir for workDir — no git init needed for the pure config check.
 import { reviewSandboxRunBase } from "./reviewer-adapter.ts";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname as _dn, join as pathJoin } from "node:path";
 import { fileURLToPath as ftu } from "node:url";
 import { execFileSync } from "node:child_process";
 
 const _testDir = _dn(ftu(import.meta.url));
+// A throwaway project to stage the skills into.
+const PROJECT = mkdtempSync(pathJoin(tmpdir(), "reviewer-project-"));
 // Point repoDir at a real directory (the .sandcastle/src directory itself works
 // as a stand-in; docker() only checks existence, not git status).
 const SNAP_REPO_DIR = _testDir;
@@ -194,7 +197,7 @@ const STUB_SNAP_REAL = {
 };
 
 test("reviewer sandbox gets the upstream code-review skill via a mount (ADR-0033)", () => {
-  const base = reviewSandboxRunBase({}, STUB_SNAP_REAL);
+  const base = reviewSandboxRunBase({ cwd: PROJECT }, STUB_SNAP_REAL);
   // hooks must carry an onSandboxReady that installs code-review
   assert.ok(base.hooks?.sandbox?.onSandboxReady, "reviewer must have an onSandboxReady hook");
   const cmds = base.hooks!.sandbox!.onSandboxReady!.map((h) => h.command).join("\n");
@@ -203,7 +206,7 @@ test("reviewer sandbox gets the upstream code-review skill via a mount (ADR-0033
 });
 
 test("reviewer's onSandboxReady hook installs into ~/.claude/skills", () => {
-  const base = reviewSandboxRunBase({}, STUB_SNAP_REAL);
+  const base = reviewSandboxRunBase({ cwd: PROJECT }, STUB_SNAP_REAL);
   const cmds = base.hooks!.sandbox!.onSandboxReady!.map((h) => h.command).join("\n");
   assert.match(cmds, /\.claude\/skills/);
 });

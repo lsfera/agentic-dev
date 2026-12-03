@@ -284,7 +284,7 @@ test("implementer sandbox always gets the upstream skills mount", () => {
     const upstreamMount = input.mounts!.find((m) => m.sandboxPath === UPSTREAM_SKILLS_SANDBOX_PATH);
     assert.ok(upstreamMount, `${tier}: upstream skills mount missing`);
     assert.ok(upstreamMount!.readonly, `${tier}: upstream skills mount must be read-only`);
-    assert.ok(upstreamMount!.hostPath.endsWith("skills/upstream"), `${tier}: host path should end with skills/upstream`);
+    assert.ok(upstreamMount!.hostPath.endsWith(".sandcastle/upstream-skills"), `${tier}: host path should be the staged copy`);
   }
 });
 

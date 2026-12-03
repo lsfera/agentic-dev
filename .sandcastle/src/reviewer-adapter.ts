@@ -33,6 +33,7 @@ import { reviewVerdict, type ReviewOutput, type ReviewVerdict } from "./reduce.t
 import { getCompressionCallback } from "./context-compressor.ts";
 import { DEFAULT_SANDBOX_LIMITS, type SandboxLimits } from "./sandbox-limits.ts";
 import { progressReporter, runLogging, type ProgressReporter } from "./progress.ts";
+import { ensureUpstreamSkills } from "./upstream-skills.ts";
 import type { KnownSecret } from "./secret-scan.ts";
 import {
   prepareReviewSnapshot, removeReviewSnapshot, resolveOauthToken, type ReviewSnapshot,
@@ -238,11 +239,10 @@ export function reviewSandboxRunBase(opts: ReviewerOptions, snap: ReviewSnapshot
       env: c.sandboxEnv,
       mounts: [
         ...c.mounts,
-        // Upstream skills from the orchestrator source; resolved via
-        // import.meta.url so it works from the workspace copy or the baked
-        // image at /opt/agentic-orchestrator (ADR-0033).
+        // Upstream skills, staged inside the project so the host Docker daemon
+        // can see them (ADR-0033).
         {
-          hostPath: join(_dir, '..', 'skills', 'upstream'),
+          hostPath: ensureUpstreamSkills(opts.cwd ?? process.cwd()),
           sandboxPath: UPSTREAM_SKILLS_SANDBOX_PATH,
           readonly: true as const,
         },
