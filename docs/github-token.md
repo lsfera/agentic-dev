@@ -68,8 +68,8 @@ then verifies the result.
 
 | App | Used for | Repository permissions (exactly) |
 |---|---|---|
-| **author** (`agentic-dev-author`) | the orchestrator's fetch and push of agent branches | Contents: read and write. Pull requests: read and write. Issues: read and write. Metadata: read (automatic). **No `workflows`**, so a push touching `.github/workflows` is rejected by GitHub. |
-| **reviewer** (`agentic-dev-reviewer`) | posting PR reviews (wired in M3, not used yet) | Pull requests: read and write. Metadata: read (automatic). Nothing else: no contents, no issues. |
+| **author** (`<owner>-factory-push`) | the orchestrator's fetch and push of agent branches | Contents: read and write. Pull requests: read and write. Issues: read and write. Metadata: read (automatic). **No `workflows`**, so a push touching `.github/workflows` is rejected by GitHub. |
+| **reviewer** (`<owner>-factory-review`) | posting PR reviews (wired in M3, not used yet) | Pull requests: read and write. Metadata: read (automatic). Nothing else: no contents, no issues. |
 
 ### Create and install each App
 
