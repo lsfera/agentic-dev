@@ -1,6 +1,6 @@
 # M0 integration unknowns (#144)
 
-Status: AC-4 and AC-6 answered. AC-5 and AC-7 open (see the end).
+Status: AC-4 and AC-6 answered. AC-5 and AC-7 skipped by the maintainer (see the end).
 
 ## AC-4: does opencode load SKILL.md, and from where?
 
@@ -34,7 +34,9 @@ The body is an **array of full issue objects** (the blockers). Trimmed to the fi
 - Create: `POST .../issues/{n}/dependencies/blocked_by` with body `{"issue_id": <blocker's numeric id>}` (the REST `id`, not the issue number). Remove: `DELETE .../issues/{n}/dependencies/blocked_by/{issue_id}`.
 - Not captured: a closed-blocker response and cross-repo blockers.
 
-## Open
+## Skipped (maintainer decision)
 
 - **AC-5 (rtk hooks):** not done. rtk installs via `curl ... | sh` from github.com/rtk-ai/rtk; the sandbox refused to run that unreviewed install script. README facts (not verified by a run): `rtk init -g` is a hook for Claude Code, `rtk init -g --opencode` is a plugin for opencode 1.18.29+ (we pin 1.19.5), verify with `rtk gain`; no project-local flag and no statement about non-Anthropic backends.
 - **AC-7 (usage-limit error sample):** needs the maintainer's Claude seat to actually hit the Pro usage limit with `claudeCode`; not something to trigger deliberately.
+
+Both were skipped on the maintainer's decision, so #144 closed with AC-4 and AC-6 only. Consequence: nothing in M0 shows whether rtk hooks into either harness (revisit if rtk is wanted later), and the usage-limit classifier (M3+) has no real sample to match on yet.
