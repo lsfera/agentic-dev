@@ -92,14 +92,34 @@ export class IssueSource {
     });
   }
 
-  /** Open issues carrying the ready label, with dependency refs parsed from body. */
+  /**
+   * Open issues carrying the ready label, with body refs and native GitHub
+   * dependency blockers merged. Issues that are parent specs
+   * (subIssuesSummary.total > 0) are excluded even when labelled ready.
+   */
   listReady(): Effect.Effect<Issue[], GhError> {
     return this.ghJson<RawIssue[]>("listReady", [
       "issue", "list",
       "--state", "open",
       "--label", READY_LABEL,
-      "--json", "number,labels,body",
-    ]).pipe(Effect.map(toIssues));
+      "--json", "number,labels,body,subIssuesSummary",
+    ]).pipe(
+      Effect.map((raw) => raw.filter((r) => (r.subIssuesSummary?.total ?? 0) === 0)),
+      Effect.flatMap((filtered) =>
+        Effect.forEach(
+          filtered,
+          (r) =>
+            this.fetchNativeBlockers(r.number).pipe(
+              Effect.map((native) => ({
+                id: r.number,
+                labels: r.labels.map((l) => l.name),
+                blockedBy: dedup([...parseBlockedBy(r.body), ...native]),
+              })),
+            ),
+          { concurrency: "unbounded" },
+        ),
+      ),
+    );
   }
 
   /** All open issues (regardless of label), with dependency refs parsed. */
@@ -107,8 +127,55 @@ export class IssueSource {
     return this.ghJson<RawIssue[]>("listAll", [
       "issue", "list",
       "--state", "open",
-      "--json", "number,labels,body",
-    ]).pipe(Effect.map(toIssues));
+      "--json", "number,labels,body,subIssuesSummary",
+    ]).pipe(
+      Effect.flatMap((raw) =>
+        Effect.forEach(
+          raw,
+          (r) =>
+            this.fetchNativeBlockers(r.number).pipe(
+              Effect.map((native) => ({
+                id: r.number,
+                labels: r.labels.map((l) => l.name),
+                blockedBy: dedup([...parseBlockedBy(r.body), ...native]),
+              })),
+            ),
+          { concurrency: "unbounded" },
+        ),
+      ),
+    );
+  }
+
+  /**
+   * Fetch native GitHub dependency blockers for issue `n`.
+   *
+   * Rule: open blockers are always included; closed ones are included only
+   * when resolved via a merged `agent/issue-N` PR (the form the reducer
+   * recognises). A failure propagates as GhError rather than silently
+   * returning an empty list, so a blocked issue is never made workable by a
+   * transient API error.
+   */
+  private fetchNativeBlockers(n: number): Effect.Effect<number[], GhError> {
+    return this.ghJson<{ number: number; state: string }[]>(
+      "fetchNativeBlockers",
+      ["api", `repos/{owner}/{repo}/issues/${n}/dependencies/blocked_by`],
+    ).pipe(
+      Effect.flatMap((blockers) =>
+        Effect.forEach(
+          blockers,
+          (b): Effect.Effect<number | null, GhError> => {
+            if (b.state === "open") return Effect.succeed(b.number);
+            // Closed: include only if resolved by a merged agent PR.
+            return this.ghJson<{ number: number }[]>(
+              "fetchNativeBlockers",
+              ["pr", "list", "--head", `agent/issue-${b.number}`, "--state", "merged", "--json", "number"],
+            ).pipe(Effect.map((prs) => (prs.length > 0 ? b.number : null)));
+          },
+          { concurrency: "unbounded" },
+        ),
+      ),
+      Effect.map((results) => results.filter((v): v is number => v !== null)),
+    );
   }
 
   /** Merged PRs opened from `agent/issue-N` branches, mapped back to issue ids. */
@@ -325,11 +392,13 @@ export class IssueSource {
   }
 }
 
-interface RawIssue { number: number; labels: { name: string }[]; body: string }
+interface RawIssue {
+  number: number;
+  labels: { name: string }[];
+  body: string;
+  subIssuesSummary?: { total: number };
+}
 
-const toIssues = (raw: RawIssue[]): Issue[] =>
-  raw.map((r) => ({
-    id: r.number,
-    labels: r.labels.map((l) => l.name),
-    blockedBy: parseBlockedBy(r.body),
-  }));
+function dedup(arr: number[]): number[] {
+  return [...new Set(arr)];
+}
