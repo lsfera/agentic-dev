@@ -1,5 +1,5 @@
 /** Environment/credential/run-mode helpers for the orchestrator. Extracted from main.ts; re-exported there for existing consumers. */
-import { spawn } from "node:child_process";
+import { spawn, type SpawnOptions } from "node:child_process";
 import { mkdirSync, openSync, closeSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
@@ -104,6 +104,13 @@ export function resolveRunMode(env: Record<string, string | undefined>): 'detach
   return env['AGENTIC_IN_CONTAINER'] ? 'detached' : 'foreground';
 }
 
+/** The part of `spawn` that detaching needs; injectable so tests start nothing. */
+export type DetachSpawn = (
+  command: string,
+  args: string[],
+  options: SpawnOptions & { env: Record<string, string> },
+) => { pid?: number; unref(): void };
+
 /**
  * Relaunch the orchestrator as a detached background process inside the
  * container. Called when resolveRunMode() returns 'detached'. Spawns a new
@@ -112,7 +119,7 @@ export function resolveRunMode(env: Record<string, string | undefined>): 'detach
  * timestamped log file under .sandcastle/logs/, saves the PID, prints
  * monitoring hints, and returns — the caller exits immediately after.
  */
-export function detachAndRelaunch(mode: string): void {
+export function detachAndRelaunch(mode: string, spawnChild: DetachSpawn = spawn): void {
   const cwd = process.cwd();
   const logsDir = join(cwd, '.sandcastle', 'logs');
   mkdirSync(logsDir, { recursive: true });
@@ -124,7 +131,7 @@ export function detachAndRelaunch(mode: string): void {
   const logFd = openSync(logPath, 'w');
 
   const tsxBin = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules', '.bin', 'tsx');
-  const mainTs = fileURLToPath(import.meta.url);
+  const mainTs = join(dirname(fileURLToPath(import.meta.url)), 'main.ts');
 
   // Strip the cockpit marker so the child resolves 'foreground' and runs the
   // orchestrator loop directly without triggering another detach.
@@ -133,7 +140,7 @@ export function detachAndRelaunch(mode: string): void {
     if (v !== undefined && k !== 'AGENTIC_IN_CONTAINER') childEnv[k] = v;
   }
 
-  const child = spawn(tsxBin, [mainTs], {
+  const child = spawnChild(tsxBin, [mainTs], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
     env: childEnv,
