@@ -31,7 +31,11 @@ afk … --dry-run` prints the resolved `AGENTIC_*` env without launching.
 
 - Bring the devcontainer up for this repo root (the dogfood "repo works on
   itself" case): `./up.sh .` on the host. The `github-cli` devcontainer feature
-  installs `gh`; the forwarded host ssh-agent (ADR-0026) provides git push auth.
+  installs `gh`.
+- The author GitHub App is installed on the repo, and
+  `.sandcastle/orchestrator.env` sets `GITHUB_APP_ID` and
+  `GITHUB_APP_PRIVATE_KEY_PATH`. The orchestrator fetches and pushes with its
+  short-lived token, never with the ssh-agent (ADR-0031, `docs/github-token.md`).
 - `.sandcastle/.env` contains `CLAUDE_CODE_OAUTH_TOKEN` (mint on the host with
   `claude setup-token`). See `.sandcastle/.env.example`. This is injected into
   the inner sandboxes.
