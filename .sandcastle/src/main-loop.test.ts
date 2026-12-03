@@ -59,7 +59,7 @@ function fixture(readyJson: string) {
     "gh",
     `case "$*" in
   *"--label ready-for-agent"*) cat "${join(root, "ready.json")}" ;;
-  *"issue list"*|*"pr list"*) echo '[]' ;;
+  *"issue list"*|*"pr list"*|*"dependencies/blocked_by"*) echo '[]' ;;
   *"issue view"*) echo '{"number":7,"title":"t","body":"b","labels":[]}' ;;
   *) echo ok ;;
 esac`,
