@@ -219,6 +219,64 @@ test("local, non-network commands run hardened without the config check", async 
   }
 });
 
+// ─── resetAgentBranchEffect: worktree cleanup (#230) ────────────────────────
+
+test("resetAgentBranchEffect removes a stale worktree with uncommitted files before deleting the branch", async () => {
+  const fx = setup();
+  try {
+    const guard = createGitGuard({ repoRoot: fx.host, trustedUrl: fx.remote });
+
+    // Create a worktree for agent/issue-1
+    const wtPath = join(fx.dir, "wt-issue-1");
+    git(fx.host, "worktree", "add", "-q", wtPath, "agent/issue-1");
+    // Add uncommitted and untracked files to the worktree
+    writeFileSync(join(wtPath, "uncommitted.txt"), "uncommitted\n");
+    writeFileSync(join(wtPath, "untracked.txt"), "untracked\n");
+    git(wtPath, "add", "uncommitted.txt");
+
+    // The worktree now blocks a plain `branch -D`. resetAgentBranchEffect should
+    // remove it first, then delete the branch.
+    await Effect.runPromise(resetAgentBranchEffect(1, guard.run));
+
+    assert.ok(!existsSync(wtPath), "worktree directory should be gone after reset");
+    assert.throws(
+      () => git(fx.host, "rev-parse", "--verify", "-q", "refs/heads/agent/issue-1"),
+      "local branch should be deleted",
+    );
+  } finally {
+    rmSync(fx.dir, { recursive: true, force: true });
+  }
+});
+
+test("resetAgentBranchEffect does not touch worktrees of other issues", async () => {
+  const fx = setup();
+  try {
+    // Create a second branch and worktree for issue-2 (simulates an in-flight sandbox)
+    git(fx.host, "checkout", "-q", "-b", "agent/issue-2");
+    git(fx.host, "checkout", "-q", "main");
+    const wt2Path = join(fx.dir, "wt-issue-2");
+    git(fx.host, "worktree", "add", "-q", wt2Path, "agent/issue-2");
+
+    const guard = createGitGuard({ repoRoot: fx.host, trustedUrl: fx.remote });
+
+    // Also create a worktree for issue-1 (the stale one to be cleaned up)
+    const wt1Path = join(fx.dir, "wt-issue-1");
+    git(fx.host, "worktree", "add", "-q", wt1Path, "agent/issue-1");
+
+    await Effect.runPromise(resetAgentBranchEffect(1, guard.run));
+
+    // issue-1 worktree and branch are gone
+    assert.ok(!existsSync(wt1Path), "issue-1 worktree should be removed");
+    assert.throws(() => git(fx.host, "rev-parse", "--verify", "-q", "refs/heads/agent/issue-1"));
+
+    // issue-2 worktree and branch are untouched
+    assert.ok(existsSync(wt2Path), "issue-2 worktree must not be touched");
+    git(fx.host, "rev-parse", "--verify", "refs/heads/agent/issue-2");
+  } finally {
+    rmSync(fx.dir, { recursive: true, force: true });
+  }
+});
+
 // ─── App-token auth (#149) ──────────────────────────────────────────────────
 
 import { gitAuthEnv, TokenMintError } from "./github-app.ts";
