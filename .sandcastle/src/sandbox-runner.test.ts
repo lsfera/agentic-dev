@@ -232,6 +232,40 @@ test("absolute or parent-relative skillsDir is rejected", () => {
   assert.throws(() => buildAgentInput({ skillsDir: "../skills" }, STUB_ISSUE), /relative/);
 });
 
+test("comma-separated skillsDirs installs all dirs into copyToWorktree", () => {
+  const input = buildAgentInput({ skillsDir: "skills/a,skills/b" }, STUB_ISSUE);
+  assert.deepEqual(input.copyToWorktree, ["skills/a", "skills/b"]);
+});
+
+test("comma-separated skillsDirs adds an onSandboxReady hook per dir in order", () => {
+  const input = buildAgentInput({ skillsDir: "skills/a,skills/b" }, STUB_ISSUE);
+  assert.equal(input.onSandboxReady!.length, 2);
+  assert.match(input.onSandboxReady![0].command, /skills\/a/);
+  assert.match(input.onSandboxReady![1].command, /skills\/b/);
+});
+
+test("whitespace around commas in skillsDirs is stripped", () => {
+  const input = buildAgentInput({ skillsDir: " skills/a , skills/b " }, STUB_ISSUE);
+  assert.deepEqual(input.copyToWorktree, ["skills/a", "skills/b"]);
+});
+
+test("comma-separated skillsDirs composes with local tier opencode.json", () => {
+  const input = buildAgentInput({ tier: "local", skillsDir: "skills/a,skills/b" }, STUB_ISSUE);
+  assert.deepEqual(input.copyToWorktree, ["opencode.json", "skills/a", "skills/b"]);
+  const cmds = input.onSandboxReady!.map((h) => h.command).join("\n");
+  assert.match(cmds, /opencode\.json/);
+  assert.match(cmds, /skills\/a/);
+  assert.match(cmds, /skills\/b/);
+});
+
+test("any absolute entry in a comma-separated skillsDirs list is rejected", () => {
+  assert.throws(() => buildAgentInput({ skillsDir: "skills/ok,/abs/bad" }, STUB_ISSUE), /relative/);
+});
+
+test("any parent-traversal entry in a comma-separated skillsDirs list is rejected", () => {
+  assert.throws(() => buildAgentInput({ skillsDir: "skills/ok,../bad" }, STUB_ISSUE), /relative/);
+});
+
 // ─── resource limits (#151) ─────────────────────────────────────────────────
 import { buildAgentDockerOptions } from "./sandbox-runner.ts";
 import { DEFAULT_SANDBOX_LIMITS } from "./sandbox-limits.ts";

@@ -82,6 +82,15 @@ packages per-recipe config today).
   writing a first set of per-language skills to prove it out, is separate
   follow-up work, not part of this decision.
 
+## Addendum: comma-separated list support (#221)
+
+`SANDCASTLE_SKILLS_DIR` now accepts a comma-separated list of repo-relative directories
+(e.g. `SANDCASTLE_SKILLS_DIR=shared/skills,dotnet/skills`). Each entry is validated
+(no absolute paths, no `..` segments) and installed in order via the same
+`copyToWorktree` + `onSandboxReady` hook pair. Because each `cp -r <dir>/. ~/.claude/skills/`
+runs sequentially, a later entry overwrites files of the same name from an earlier one —
+the last-listed directory wins on a name clash. A single directory behaves exactly as before.
+
 ## Relations
 
 - ADR-0002 / ADR-0024: establish the Dockerfile as the toolchain extension
