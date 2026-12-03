@@ -28,6 +28,8 @@
  *   WEBHOOK_SIGNATURE_STRICT  =1 drops smee deliveries without a verified HMAC (default: advisory,
  *                             ADR-0008); the reconcile poll recovers genuine merges that are dropped.
  *   AGENTIC_CONCURRENCY   max parallel sandboxes (default: 1, serial)
+ *   AGENTIC_PIPELINE      =1 (afk only): review after green CI, with fix-up rounds (ADR-0034)
+ *   AGENTIC_FIXUP_TIER    agent tier for fix-ups: local (default) or claude
  *   SMEE_URL              smee.io channel URL (enables event-driven mode)
  *   WEBHOOK_SECRET        shared HMAC secret for X-Hub-Signature-256 validation
  *
@@ -39,7 +41,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { reduce, READY_LABEL, IN_PROGRESS_LABEL, reviewVerdict, reconcileFromLabels, type State, type Pr, type Policy, type Mode, type ReviewOutput } from "./reduce.ts";
+import { reduce, READY_LABEL, IN_PROGRESS_LABEL, IN_REVIEW_LABEL, reviewVerdict, reconcileFromLabels, type State, type Pr, type Policy, type Mode, type ReviewOutput } from "./reduce.ts";
 import { IssueSource } from "./issue-source.ts";
 import { SandboxRunner, SANDBOX_LABEL, deriveProject } from "./sandbox-runner.ts";
 import { ReviewerAdapter } from "./reviewer-adapter.ts";
@@ -55,10 +57,11 @@ export { SANDBOX_LABEL };
 import {
   sh, causeOf, noteOf, orLog, ensureLifecycleLabels,
   resetAgentBranchEffect, refreshBaseEffect, sweepOrphanedSandboxesEffect, ensureSandboxNetworkEffect,
-  SANDBOX_NETWORK,
+  syncAgentBranchEffect, SANDBOX_NETWORK,
   type ShellExec,
 } from "./infra.ts";
 import { startSmeeListener } from "./webhook.ts";
+import { createPipeline, describeFailures, pipelineComment, HUMAN_LABEL, PIPELINE_MARKER, type FixupResult } from "./pipeline.ts";
 import { countPriorFailures, attemptFailedComment, exhaustedComment } from "./attempts.ts";
 import { checkBranchProtection, checkHeadroom, protectionAction } from "./preflight.ts";
 import { sweepReviewSnapshots } from "./review-snapshot.ts";
@@ -161,6 +164,10 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   // Ensure the durable lifecycle labels exist (ADR-0021). Best-effort — a failure
   // does not block the run; labels are only missing on first run or if deleted.
   yield* ensureLifecycleLabels(repo);
+  if (process.env.AGENTIC_PIPELINE === "1") {
+    // The pipeline hands PRs over with this label. No --force: an existing one keeps its look.
+    yield* Effect.tryPromise(() => sh("gh", [...(repo ? ["-R", repo] : []), "label", "create", HUMAN_LABEL])).pipe(Effect.ignore);
+  }
 
   // Headroom (ADR-0023): an invalid HEADROOM_MODE refuses to start; a valid
   // one with no proxy listening falls back to uncompressed runs instead of
@@ -218,7 +225,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   const limits = parsedLimits.limits;
   console.log(`[${mode}] sandbox limits: ${limits.cpus} CPUs, ${limits.memory} memory, ${limits.pidsLimit} pids`);
 
-  const runner = new SandboxRunner({
+  const runnerOptions = {
     imageName: process.env.SANDCASTLE_IMAGE,
     model: process.env.AGENTIC_MODEL,
     tier,
@@ -231,7 +238,11 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     skillsDir: process.env.SANDCASTLE_SKILLS_DIR || undefined,
     limits,
     knownSecrets,
-  });
+  };
+  const runner = new SandboxRunner(runnerOptions);
+  const pipelineOn = mode === "afk" && process.env.AGENTIC_PIPELINE === "1";
+  const fixupTier = process.env.AGENTIC_FIXUP_TIER === "claude" ? "claude" : "local";
+  const fixupRunner = new SandboxRunner({ ...runnerOptions, tier: fixupTier });
 
   const reviewer = new ReviewerAdapter({
     model: process.env.AGENTIC_MODEL,
@@ -272,7 +283,8 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     return fiber;
   };
 
-  const policy: Policy = { concurrency: parseConcurrency(), mode };
+  const policy: Policy = { concurrency: parseConcurrency(), mode, pipeline: pipelineOn };
+  if (pipelineOn) console.log(`[${mode}] pipeline on: review after green CI, fix-ups on the ${fixupTier} tier`);
 
   /** gh call with the standard transient-failure backoff. */
   const gh = <A>(label: string, eff: Effect.Effect<A, GhError>) => retryEffect(eff, { label });
@@ -320,14 +332,14 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       );
       // The review text is posted to the PR: withhold it if it carries secrets (#183).
       const output = sanitizeReviewOutput(review.output, knownSecrets);
-      if (output === review.output) return review;
+      if (output === review.output) return { ...review, conclusive: output !== null };
       console.warn(`${logPrefix} review withheld: it contained secret material`);
-      return { verdict: reviewVerdict(output), output };
+      return { verdict: reviewVerdict(output), output, conclusive: false };
     }).pipe(
       Effect.catch((err) =>
         Effect.sync(() => {
           console.warn(`${logPrefix} reviewer failed — defaulting to changes-requested:`, causeOf(err));
-          return { verdict: reviewVerdict(null), output: null as ReviewOutput | null };
+          return { verdict: reviewVerdict(null), output: null as ReviewOutput | null, conclusive: false };
         }),
       ),
     );
@@ -369,6 +381,45 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       },
       { discard: true },
     );
+
+  // A fix-up round: continue the PR branch in a fresh sandbox and push the
+  // result through the same secret scan as an implementation.
+  const runFixup = (n: number, brief: string): Effect.Effect<FixupResult> =>
+    Effect.gen(function* () {
+      yield* refreshBaseEffect(base, gitGuard.run);
+      yield* syncAgentBranchEffect(n, gitGuard.run);
+      const issue = yield* issues.get(n);
+      const memoryContext = yield* readMemoryContextEffect(issues);
+      const outcome = yield* fixupRunner.runIssue(issue, memoryContext, brief);
+      if (outcome.commits.length === 0) return { result: "failed", reason: "no commits" } as const;
+      const pushed = yield* Effect.tryPromise(() =>
+        pushUnlessSecrets({
+          gitRun: gitGuard.run,
+          baseRef: `origin/${base}`,
+          branch: outcome.branch,
+          known: knownSecrets,
+          comment: (body) => Effect.runPromise(issues.comment(n, `During a fix-up of the open PR:\n\n${body}`)),
+        }),
+      );
+      return pushed.pushed ? ({ result: "pushed" } as const) : ({ result: "blocked" } as const);
+    }).pipe(Effect.catch((err) => Effect.succeed({ result: "failed", reason: String(causeOf(err)) } as const)));
+
+  const pipeline = createPipeline({
+    policy,
+    snapshot: (n) => issues.prSnapshot(n),
+    comment: (prNumber, body) => issues.prComment(prNumber, body),
+    addLabel,
+    removeLabel: (n, label) => issues.removeLabel(n, label),
+    failureDetails: (failed) => describeFailures(failed, (job) => issues.failedJobLog(job), knownSecrets),
+    syncBranch: (n) =>
+      refreshBaseEffect(base, gitGuard.run).pipe(Effect.andThen(syncAgentBranchEffect(n, gitGuard.run))),
+    review: (n) => reviewPr(n, `[pipeline] #${n}`),
+    postReview: (n, output) => issues.postPrReview(n, output),
+    enableAutoMerge: (n, sha) => issues.enableAutoMerge(n, sha),
+    fixup: runFixup,
+    onAutoMerge: (n, prNumber) =>
+      writeMemoryEntryEffect(issues, buildOutcomeEntry({ issueNumber: n, prNumber, attempts: attemptHistory[n] ?? [] })),
+  });
 
   // Start the smee webhook listener if SMEE_URL is configured (ADR-0008).
   // The reconciliation poll below acts as the backstop for missed deliveries.
@@ -454,6 +505,18 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
           Effect.andThen(Effect.sync(() => console.log(`[${mode}] boot reconcile: #${action.issueId} relabelled as ${action.label}`))),
           orLog(`[${mode}] boot reconcile: could not relabel #${action.issueId}:`),
         );
+      }
+      if (action.type === "StartReview" && pipelineOn) {
+        const n = action.pr.issue;
+        const managed = yield* issues.prSnapshot(n).pipe(
+          Effect.map((s) => s.ownComments.some((body) => body.includes(PIPELINE_MARKER))),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+        if (managed) {
+          // The pipeline picks the PR up again once it sees its CI result.
+          yield* issues.removeLabel(n, IN_REVIEW_LABEL).pipe(orLog(`[${mode}] boot reconcile: could not remove ${IN_REVIEW_LABEL} from #${n}:`));
+          continue;
+        }
       }
       if (action.type === "StartReview") {
         // Re-run the read-only AI review on the existing PR (idempotent).
@@ -570,6 +633,17 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
         }
       }
 
+      // Hand the new PR to the pipeline; without the marker it is not driven.
+      if (openedPr && pipelineOn && openedPr.prNumber !== undefined) {
+        yield* issues.prComment(openedPr.prNumber, pipelineComment).pipe(
+          Effect.catch((err) =>
+            Effect.sync(() => console.error(`[${mode}] #${n} could not mark the PR for the pipeline:`, causeOf(err))).pipe(
+              Effect.andThen(addLabel(n, HUMAN_LABEL).pipe(orLog(`[${mode}] #${n} could not label ${HUMAN_LABEL}:`))),
+            ),
+          ),
+        );
+      }
+
       if (openedPr) {
         const finishState: State = {
           issues: ready,
@@ -652,6 +726,22 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       continue;
     }
     const { allPrs, ready } = poll;
+
+    // Open factory PRs come first: finish what is started before starting more.
+    if (pipelineOn) {
+      for (const open of allPrs.filter((pr) => !pr.merged)) {
+        if (inFlight.length >= policy.concurrency) break;
+        const n = open.issue;
+        if (inFlight.includes(n)) continue;
+        const work = yield* pipeline.scan(n);
+        if (!work) continue;
+        inFlight.push(n);
+        const step = pipeline.run(work).pipe(
+          Effect.ensuring(Effect.sync(() => { inFlight.splice(inFlight.indexOf(n), 1); })),
+        );
+        track(yield* Effect.forkChild(step));
+      }
+    }
 
     const state: State = {
       issues: ready,

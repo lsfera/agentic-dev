@@ -360,3 +360,13 @@ for (const tier of ["claude", "local"] as const) {
     assert.ok(text.includes("docs/adr"), `missing docs/adr reference`);
   });
 }
+
+for (const tier of ["claude", "local"] as const) {
+  test(`a fix-up on the ${tier} tier uses its own prompt and passes the brief`, () => {
+    const input = buildAgentInput({ tier }, STUB_ISSUE, undefined, "CI failed on the pull request.");
+    assert.match(input.promptFile, new RegExp(`fixup-${tier}\\.md$`));
+    assert.equal(input.promptArgs.FIXUP_BRIEF, "CI failed on the pull request.");
+    const prompt = readFileSync(input.promptFile, "utf8");
+    for (const key of Object.keys(input.promptArgs)) assert.ok(prompt.includes(`{{${key}}}`), `${key} is referenced`);
+  });
+}

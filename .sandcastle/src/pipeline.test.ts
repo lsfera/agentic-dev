@@ -1,0 +1,200 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { Effect } from "effect";
+import {
+  PIPELINE_MARKER, HUMAN_LABEL, ciVerdict, createPipeline, describeFailures, handledMarker,
+  type CheckEntry, type PipelineDeps, type PrSnapshot, type ReviewResult, type FixupResult,
+} from "./pipeline.ts";
+import { fixupRoundComment } from "./fixup-rounds.ts";
+import { IN_REVIEW_LABEL, type Policy } from "./reduce.ts";
+
+const green: CheckEntry = { name: "ci", status: "COMPLETED", conclusion: "SUCCESS" };
+const red: CheckEntry = { name: "test", status: "COMPLETED", conclusion: "FAILURE" };
+
+test("ciVerdict: nothing reported or anything unfinished is pending", () => {
+  assert.equal(ciVerdict([]), "pending");
+  assert.equal(ciVerdict([red, { name: "slow", status: "IN_PROGRESS" }]), "pending");
+  assert.equal(ciVerdict([{ name: "ext", state: "PENDING" }]), "pending");
+  assert.equal(ciVerdict([{ name: "ext", state: "EXPECTED" }]), "pending");
+});
+
+test("ciVerdict: finished checks are red on any failure, otherwise green", () => {
+  assert.equal(ciVerdict([green, { name: "s", status: "COMPLETED", conclusion: "SKIPPED" }, { name: "x", state: "SUCCESS" }]), "success");
+  assert.equal(ciVerdict([green, red]), "failure");
+  assert.equal(ciVerdict([{ name: "x", state: "ERROR" }]), "failure");
+  assert.equal(ciVerdict([{ name: "c", status: "COMPLETED", conclusion: "CANCELLED" }]), "failure");
+});
+
+const snapshot = (over: Partial<PrSnapshot> = {}): PrSnapshot => ({
+  number: 40, headSha: "aaa", open: true, crossRepo: false, conflicting: false,
+  checks: [green], ownComments: [PIPELINE_MARKER], issueLabels: [], ...over,
+});
+
+const pass: ReviewResult = { verdict: "pass", output: { verdict: "pass", summary: "ok", comments: [] }, conclusive: true };
+const changes: ReviewResult = {
+  verdict: "changes-requested", output: { verdict: "changes-requested", summary: "add a test", comments: [] }, conclusive: true,
+};
+
+function harness(opts: {
+  snap?: () => PrSnapshot;
+  review?: ReviewResult;
+  fixups?: FixupResult[];
+  syncedSha?: string;
+  mergeFails?: boolean;
+  policy?: Partial<Policy>;
+} = {}) {
+  const log: string[] = [];
+  const comments: string[] = [];
+  const briefs: string[] = [];
+  const fixups = [...(opts.fixups ?? [])];
+  const note = (entry: string) => Effect.sync(() => { log.push(entry); });
+  const deps: PipelineDeps = {
+    policy: { concurrency: 1, mode: "afk", pipeline: true, ...opts.policy },
+    snapshot: () => Effect.sync(opts.snap ?? (() => snapshot())),
+    comment: (_pr, body) => Effect.sync(() => { comments.push(body); }),
+    addLabel: (_n, label) => note(`add ${label}`),
+    removeLabel: (_n, label) => note(`remove ${label}`),
+    failureDetails: () => Effect.succeed("test job failed"),
+    syncBranch: () => Effect.succeed(opts.syncedSha ?? "aaa"),
+    review: () => note("review").pipe(Effect.as(opts.review ?? pass)),
+    postReview: () => note("post review"),
+    enableAutoMerge: (_n, sha) => (opts.mergeFails ? Effect.fail(new Error("no")) : note(`auto-merge ${sha}`)),
+    fixup: (_n, brief) => Effect.sync(() => { briefs.push(brief); log.push("fixup"); return fixups.shift() ?? { result: "pushed" }; }),
+    onAutoMerge: () => note("outcome"),
+  };
+  const pipeline = createPipeline(deps);
+  /** Two ticks: a settled CI result must be seen twice before it counts. */
+  const tick = async () => {
+    const work = await Effect.runPromise(pipeline.scan(7));
+    if (work) await Effect.runPromise(pipeline.run(work));
+    return work;
+  };
+  const settle = async () => { await tick(); return tick(); };
+  return { pipeline, log, comments, briefs, tick, settle };
+}
+
+test("a settled result counts only once seen twice, so late-registering checks are not missed", async () => {
+  const h = harness();
+  assert.equal(await h.tick(), null);
+  assert.deepEqual(h.log, []);
+  assert.notEqual(await h.tick(), null);
+});
+
+test("green CI: review, then auto-merge pinned to the reviewed commit, then the commit is marked handled", async () => {
+  const h = harness();
+  await h.settle();
+  assert.deepEqual(h.log, [`add ${IN_REVIEW_LABEL}`, "review", "auto-merge aaa", "outcome", `remove ${IN_REVIEW_LABEL}`]);
+  assert.deepEqual(h.comments, [handledMarker("aaa")]);
+  assert.equal(await h.tick(), null, "the same commit is not handled twice");
+});
+
+const ignored: ReadonlyArray<[string, Partial<PrSnapshot>]> = [
+  ["a PR the pipeline did not open", { ownComments: [] }],
+  ["a PR from a fork", { crossRepo: true }],
+  ["a closed PR", { open: false }],
+  ["a conflicting PR", { conflicting: true }],
+  ["an issue already handed to a human", { issueLabels: [HUMAN_LABEL] }],
+  ["a commit handled before a restart", { ownComments: [PIPELINE_MARKER, handledMarker("aaa")] }],
+  ["pending CI", { checks: [] }],
+];
+for (const [name, over] of ignored) {
+  test(`ignores ${name}`, async () => {
+    const h = harness({ snap: () => snapshot(over) });
+    assert.equal(await h.settle(), null);
+    assert.deepEqual(h.log, []);
+  });
+}
+
+test("red CI: records the round, runs a fix-up with the failure details", async () => {
+  const h = harness({ snap: () => snapshot({ checks: [red] }) });
+  await h.settle();
+  assert.deepEqual(h.log, ["fixup"]);
+  assert.match(h.briefs[0] ?? "", /CI failed[\s\S]*test job failed/);
+  assert.deepEqual(h.comments, [fixupRoundComment(1, 2), handledMarker("aaa")]);
+});
+
+test("rounds recorded before a restart count, and a spent budget goes to a human", async () => {
+  const h = harness({
+    snap: () => snapshot({ checks: [red], ownComments: [PIPELINE_MARKER, fixupRoundComment(1, 2), fixupRoundComment(2, 2)] }),
+  });
+  await h.settle();
+  assert.deepEqual(h.log, [`add ${HUMAN_LABEL}`]);
+});
+
+test("a failed fix-up uses the next round, then hands over", async () => {
+  const failed: FixupResult = { result: "failed", reason: "no commits" };
+  const h = harness({ snap: () => snapshot({ checks: [red] }), fixups: [failed, failed] });
+  await h.settle();
+  assert.deepEqual(h.log, ["fixup", "fixup", `add ${HUMAN_LABEL}`]);
+  assert.deepEqual(h.comments, [fixupRoundComment(1, 2), fixupRoundComment(2, 2), handledMarker("aaa")]);
+});
+
+test("a fix-up blocked by the secret scan goes straight to a human", async () => {
+  const h = harness({ snap: () => snapshot({ checks: [red] }), fixups: [{ result: "blocked" }] });
+  await h.settle();
+  assert.deepEqual(h.log, ["fixup", `add ${HUMAN_LABEL}`]);
+});
+
+test("changes requested: the review is posted and fed to a fix-up", async () => {
+  const h = harness({ review: changes });
+  await h.settle();
+  assert.deepEqual(h.log, [`add ${IN_REVIEW_LABEL}`, "review", "post review", `remove ${IN_REVIEW_LABEL}`, "fixup"]);
+  assert.match(h.briefs[0] ?? "", /review requested changes[\s\S]*add a test/);
+});
+
+test("a review without a usable result never starts a fix-up", async () => {
+  const h = harness({ review: { verdict: "changes-requested", output: null, conclusive: false } });
+  await h.settle();
+  assert.deepEqual(h.log, [`add ${IN_REVIEW_LABEL}`, "review", `add ${HUMAN_LABEL}`, `remove ${IN_REVIEW_LABEL}`]);
+});
+
+test("a branch that moved is not reviewed or marked handled", async () => {
+  const h = harness({ syncedSha: "bbb" });
+  await h.settle();
+  assert.deepEqual(h.log, [`add ${IN_REVIEW_LABEL}`, `remove ${IN_REVIEW_LABEL}`]);
+  assert.deepEqual(h.comments, []);
+});
+
+test("auto-merge that cannot be enabled goes to a human", async () => {
+  const h = harness({ mergeFails: true });
+  await h.settle();
+  assert.ok(h.log.includes(`add ${HUMAN_LABEL}`));
+  assert.ok(!h.log.includes("outcome"));
+});
+
+test("an unreadable PR is skipped, not fatal", async () => {
+  const h = harness({ snap: () => { throw new Error("gh down"); } });
+  assert.equal(await h.settle(), null);
+});
+
+test("hitl: red CI hands over, green CI does nothing", async () => {
+  const redRun = harness({ snap: () => snapshot({ checks: [red] }), policy: { mode: "hitl" } });
+  await redRun.settle();
+  assert.deepEqual(redRun.log, [`add ${HUMAN_LABEL}`]);
+  const greenRun = harness({ policy: { mode: "hitl" } });
+  await greenRun.settle();
+  assert.deepEqual(greenRun.log, []);
+});
+
+test("failure details name every failed check and quote the tail of job logs", async () => {
+  const failed: CheckEntry[] = [
+    { name: "test", conclusion: "FAILURE", url: "https://github.com/o/r/actions/runs/1/job/22" },
+    { name: "external", state: "FAILURE" },
+  ];
+  const asked: string[] = [];
+  const text = await Effect.runPromise(
+    describeFailures(failed, (job) => Effect.sync(() => { asked.push(job); return `${"x".repeat(9000)}assertion failed`; }), []),
+  );
+  assert.deepEqual(asked, ["22"]);
+  assert.match(text, /- test[\s\S]*- external[\s\S]*assertion failed/);
+  assert.ok(text.length < 5000);
+});
+
+test("failure details withhold a log containing a secret and survive an unreadable one", async () => {
+  const failed: CheckEntry[] = [{ name: "test", conclusion: "FAILURE", url: "https://github.com/o/r/actions/runs/1/job/22" }];
+  const known = [{ name: "token", value: "s3cr3t-value-123456" }];
+  const leaked = await Effect.runPromise(describeFailures(failed, () => Effect.succeed("boom s3cr3t-value-123456"), known));
+  assert.doesNotMatch(leaked, /s3cr3t/);
+  const unreadable = await Effect.runPromise(describeFailures(failed, () => Effect.fail(new Error("403")), known));
+  assert.match(unreadable, /- test/);
+});
