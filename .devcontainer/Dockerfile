@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/devcontainers/base:ubuntu-24.04
+FROM mcr.microsoft.com/devcontainers/base:ubuntu26.04
 
 # The Docker CLI, Compose, and host-socket access are provided by the
 # docker-outside-of-docker feature (see devcontainer.json). The feature also
