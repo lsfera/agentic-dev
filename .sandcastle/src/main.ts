@@ -419,7 +419,8 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
 
   // With smee handling real-time merges, the poll loop is a reconciliation
   // backstop only; 5 min is sufficient. Without smee, keep the original 60s.
-  const RECONCILE_INTERVAL = smeeUrl ? 5 * 60_000 : 60_000;
+  // AGENTIC_RECONCILE_INTERVAL_MS overrides both (useful in tests).
+  const RECONCILE_INTERVAL = parseInt(process.env.AGENTIC_RECONCILE_INTERVAL_MS ?? '') || (smeeUrl ? 5 * 60_000 : 60_000);
 
   // Boot reconcile (ADR-0021): read labels from a crashed predecessor and recover
   // in-flight work. Labels are written at each transition and read ONLY here at
@@ -662,9 +663,14 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     const actions = reduce(state, { type: "Tick" });
 
     if (actions.some((a) => a.type === "Stop")) {
+      // Don't stop while a background handler is still running — it may be
+      // mid-way through re-queuing a failed issue. Sleep one interval and
+      // re-tick; the retry will be picked up once the handler finishes.
+      if (background.size > 0) {
+        yield* Effect.sleep(RECONCILE_INTERVAL);
+        continue;
+      }
       console.log(`[${mode}] nothing ready, nothing in flight — done.`);
-      // Let any background work (e.g. boot-time re-reviews) finish first.
-      yield* Fiber.awaitAll([...background]);
       // Shutdown sweep: confirm no containers linger after a clean exit.
       yield* sweepOrphanedSandboxesEffect(sh as ShellExec, project);
       return;
