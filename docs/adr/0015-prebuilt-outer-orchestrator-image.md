@@ -70,3 +70,11 @@ manifests refer to the same per-arch images.
 
 This applies to the outer image only. The inner sandbox images (`publish-images.yml`, ADR-0014)
 still build arm64 under QEMU.
+
+## Addendum (2026-12-03): what triggers a publish
+
+- A change to `.devcontainer/docker-compose.yml` alone no longer publishes or builds. The compose
+  file is not copied into the image. It pins the published digest, so publishing on a digest bump
+  produced a new digest to bump to, without end.
+- A change under `.claude/commands/` on `main` now publishes. The image bakes those commands
+  (ADR-0017), and without this trigger the published copy fell behind.

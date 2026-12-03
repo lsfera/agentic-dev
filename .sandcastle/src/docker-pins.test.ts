@@ -166,3 +166,31 @@ test("publish-devcontainer moves public tags only after both architectures built
   const build = content.slice(content.indexOf("\n  build:"), content.indexOf("\n  publish:"));
   assert.doesNotMatch(build, /metadata-action/, "the build legs must not push latest/branch/sha tags");
 });
+
+/** The `paths:` entries of one trigger in the publish workflow, in order. */
+function triggerPaths(trigger: "push" | "pull_request"): string[] {
+  const lines = readFile(publishWorkflow).split("\n");
+  const start = lines.indexOf(`  ${trigger}:`);
+  const paths: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (/^ {0,2}[a-z_]+:/.test(line)) break; // the next trigger or top-level key
+    const entry = line.match(/^ {6}- "([^"]+)"$/);
+    if (entry) paths.push(entry[1]!);
+  }
+  return paths;
+}
+
+test("publish-devcontainer ignores a compose-only change, so a digest bump does not republish", () => {
+  for (const trigger of ["push", "pull_request"] as const) {
+    const paths = triggerPaths(trigger);
+    const include = paths.indexOf(".devcontainer/**");
+    const exclude = paths.indexOf("!.devcontainer/docker-compose.yml");
+    assert.ok(include >= 0 && exclude > include, `${trigger}: the exclusion must follow .devcontainer/**`);
+  }
+});
+
+test("publish-devcontainer rebuilds when a source baked into the image changes", () => {
+  const paths = triggerPaths("push");
+  assert.ok(paths.includes(".sandcastle/**"));
+  assert.ok(paths.includes(".claude/commands/**"), "the image bakes .claude/commands");
+});

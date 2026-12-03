@@ -24,6 +24,11 @@ on:
     tags: ["v*"]
     paths:
       - ".devcontainer/**"
+      # The compose file is not copied into the image, only points at it. Publishing
+      # on a digest bump would produce a new digest to bump to, without end.
+      - "!.devcontainer/docker-compose.yml"
+      # Baked into /opt/agentic-commands (ADR-0017).
+      - ".claude/commands/**"
       # The image bakes .sandcastle at AGENTIC_REF=github.sha (see build step
       # below), so an orchestrator-only change must also trigger a rebuild —
       # otherwise the published image silently drifts from main (found while
@@ -36,6 +41,7 @@ on:
     branches: [main]
     paths:
       - ".devcontainer/**"
+      - "!.devcontainer/docker-compose.yml"
       - ".github/workflows/publish-devcontainer.yml"
   workflow_dispatch:
 
