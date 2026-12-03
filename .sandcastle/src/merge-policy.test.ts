@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isProtectedPath, mergePolicy, type MergeFacts } from "./merge-policy.ts";
+import { DEFAULT_DAILY_CAP, isProtectedPath, mergePolicy, type MergeFacts } from "./merge-policy.ts";
 
 const eligible: MergeFacts = {
   ciStatus: "success",
@@ -12,8 +12,10 @@ const eligible: MergeFacts = {
   labels: [],
   paused: false,
   autoMergesToday: 0,
-  dailyCap: 5,
+  dailyCap: DEFAULT_DAILY_CAP,
 };
+
+test("the default daily cap is 5", () => assert.equal(DEFAULT_DAILY_CAP, 5));
 
 test("a small, green, approved change auto-merges", () => {
   assert.deepEqual(mergePolicy(eligible), { type: "AutoMerge" });
@@ -65,12 +67,15 @@ const protectedPaths = [
   "db/migrations/001_init.sql", "Migrations/20260101_Init.cs",
   "release-plz.toml", ".releaserc.json", ".changeset/config.json", ".goreleaser.yaml",
   ".sandcastle/skills/upstream/tdd/SKILL.md", "skills/ts-conventions/SKILL.md",
+  // the factory's own machinery and image definitions
+  ".claude/settings.json", ".claude/commands/afk.md", ".sandcastle/src/main.ts", ".devcontainer/docker-compose.yml",
+  "Dockerfile", "docker/Dockerfile.rust", "build/app.Dockerfile",
 ];
 
 for (const path of protectedPaths) {
   test(`protected: ${path}`, () => assert.equal(isProtectedPath(path), true));
 }
 
-for (const path of ["src/app.ts", "README.md", "docs/architecture.md", "src/migration-notes.ts", "src/skills.ts", "my-package.json.md"]) {
+for (const path of ["src/app.ts", "README.md", "docs/architecture.md", "src/migration-notes.ts", "src/skills.ts", "my-package.json.md", "src/dockerfile-parser.ts", "docs/Dockerfiles.md"]) {
   test(`not protected: ${path}`, () => assert.equal(isProtectedPath(path), false));
 }
