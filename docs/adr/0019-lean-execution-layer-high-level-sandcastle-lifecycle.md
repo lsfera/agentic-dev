@@ -105,3 +105,13 @@ docker options — the bug returns immediately.
   only attaches. The split is recorded here.
 - #71 (socat fix): `resolveDockerHost` stays imperative. See the asymmetry note
   above.
+
+## Addendum (2026-12-03): sandboxes report progress on stdout
+
+The agent runs through `docker exec`, so neither `docker logs` nor the orchestrator showed
+anything between claiming an issue and the sandbox finishing. The orchestrator now takes
+sandcastle's `onAgentStreamEvent` feed for implement and review runs and prints it
+(`progress.ts`), keeping the per-run log files as before. Because the text comes from an agent
+that reads untrusted input, each event becomes a single prefixed and shortened line without
+control characters, and a line containing a secret is withheld. A sandbox that is silent for a
+minute is reported as still running, since a long command emits nothing until it ends.

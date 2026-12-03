@@ -229,6 +229,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     containerGid,
     skillsDir: process.env.SANDCASTLE_SKILLS_DIR || undefined,
     limits,
+    knownSecrets,
   });
 
   const reviewer = new ReviewerAdapter({
@@ -243,6 +244,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     containerUid,
     containerGid,
     limits,
+    knownSecrets,
   });
 
   // In-process scheduling state. Plain mutable structures on purpose: the

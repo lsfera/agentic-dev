@@ -32,6 +32,8 @@ import { fileURLToPath } from "node:url";
 import { reviewVerdict, type ReviewOutput, type ReviewVerdict } from "./reduce.ts";
 import { getCompressionCallback } from "./context-compressor.ts";
 import { DEFAULT_SANDBOX_LIMITS, type SandboxLimits } from "./sandbox-limits.ts";
+import { progressReporter, runLogging, type ProgressReporter } from "./progress.ts";
+import type { KnownSecret } from "./secret-scan.ts";
 import {
   prepareReviewSnapshot, removeReviewSnapshot, resolveOauthToken, type ReviewSnapshot,
 } from "./review-snapshot.ts";
@@ -79,6 +81,8 @@ export interface ReviewerOptions {
   readonly containerGid?: number;
   /** CPU / memory / pids caps (#151). Default: DEFAULT_SANDBOX_LIMITS. */
   readonly limits?: SandboxLimits;
+  /** Values never to be echoed in progress lines on stdout (progress.ts). */
+  readonly knownSecrets?: readonly KnownSecret[];
 }
 
 export interface ReviewInput {
@@ -328,13 +332,14 @@ export class ReviewerAdapter {
         return compression!(text);
       });
 
-    const reviewIn = (base: ReviewRunBase) => {
+    const reviewWith = (base: ReviewRunBase, progress: ProgressReporter) => {
+      const logging = (name: string) => runLogging(base.cwd, "review", name, progress);
       // Pass 1: produce — the reviewer reads the diff and forms a free-form review.
       const passOne = Effect.gen(function* () {
         if (compression) {
           const prompt = yield* compressTemplate(passOneConfig.promptFile, passOneConfig.promptArgs);
           return yield* Effect.tryPromise(() =>
-            run({ agent: agent(), ...base, prompt, name: passOneConfig.name, maxIterations: passOneConfig.maxIterations }),
+            run({ agent: agent(), ...base, prompt, name: passOneConfig.name, maxIterations: passOneConfig.maxIterations, logging: logging(passOneConfig.name) }),
           );
         }
         return yield* Effect.tryPromise(() =>
@@ -345,6 +350,7 @@ export class ReviewerAdapter {
             promptArgs: passOneConfig.promptArgs,
             name: passOneConfig.name,
             maxIterations: passOneConfig.maxIterations,
+            logging: logging(passOneConfig.name),
           }),
         );
       });
@@ -360,8 +366,8 @@ export class ReviewerAdapter {
             : yield* Effect.tryPromise(() => loadPromptFile(passTwoConfig.promptFile));
           const extractResult = yield* Effect.tryPromise(() =>
             reviewResult.resume
-              ? reviewResult.resume(prompt, { output: outputSpec(), cwd: base.cwd })
-              : run({ agent: agent(), ...base, prompt, output: outputSpec(), name: passTwoConfig.name }),
+              ? reviewResult.resume(prompt, { output: outputSpec(), cwd: base.cwd, logging: logging(passTwoConfig.name) })
+              : run({ agent: agent(), ...base, prompt, output: outputSpec(), name: passTwoConfig.name, logging: logging(passTwoConfig.name) }),
           );
           return (extractResult as RunResult & { output: ReviewOutput }).output;
         });
@@ -388,6 +394,13 @@ export class ReviewerAdapter {
         ),
       );
     };
+
+    const reviewIn = (base: ReviewRunBase) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => progressReporter({ label: `#${input.issueNumber} review`, known: this.opts.knownSecrets })),
+        (progress) => reviewWith(base, progress),
+        (progress) => Effect.sync(progress.stop),
+      );
 
     return withReviewSandbox(this.opts, input, reviewIn).pipe(
       Effect.catch((err) =>
