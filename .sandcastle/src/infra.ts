@@ -42,14 +42,61 @@ export const orLog =
     );
 
 /**
+ * Parse `git worktree list --porcelain` output and return the worktree path
+ * checked out on the given branch, or null if none.
+ *
+ * Porcelain format per worktree entry (entries separated by blank lines):
+ *   worktree /absolute/path
+ *   HEAD <sha>
+ *   branch refs/heads/<branch>
+ */
+function parseWorktreePath(output: string, branch: string): string | null {
+  const branchRef = `branch refs/heads/${branch}`;
+  for (const entry of output.split(/\n{2,}/)) {
+    const lines = entry.split("\n");
+    const pathLine = lines.find((l) => l.startsWith("worktree "));
+    if (pathLine && lines.some((l) => l === branchRef)) {
+      return pathLine.slice("worktree ".length).trim();
+    }
+  }
+  return null;
+}
+
+/**
  * Delete the stale local and remote `agent/issue-N` branch before starting a
  * new sandbox. Best-effort — both deletions silently succeed if the branch is
  * absent. Accepts an injectable gitRun for unit testing (#23).
+ *
+ * Before deleting the branch, any worktree checked out on it is removed (#230):
+ * git refuses `branch -D` when a worktree has the branch in use. The removal
+ * uses `--force` so uncommitted and untracked files are discarded. A failure
+ * to remove the worktree is logged (not silently ignored) and the branch
+ * deletion is still attempted. Worktrees of other issues are never touched.
  */
 export const resetAgentBranchEffect = (issueId: number, gitRun: GitRun): Effect.Effect<void> => {
   const branch = `agent/issue-${issueId}`;
+
+  // Detect and remove any worktree checked out on this branch before attempting
+  // to delete the branch. Any failure is logged and the cleanup continues.
+  const removeStaleWorktree = Effect.tryPromise({
+    try: () => gitRun(["worktree", "list", "--porcelain"]) as Promise<{ stdout?: unknown }>,
+    catch: (e) => e,
+  }).pipe(
+    Effect.flatMap((result) => {
+      const stdout = String(result?.stdout ?? "");
+      const path = parseWorktreePath(stdout, branch);
+      if (!path) return Effect.void;
+      return Effect.tryPromise({
+        try: () => gitRun(["worktree", "remove", "--force", path]),
+        catch: (e) => e,
+      }).pipe(orLog(`[worktree-reset] could not remove stale worktree for ${branch} at ${path}:`));
+    }),
+    orLog(`[worktree-reset] could not list worktrees (skipping worktree cleanup for ${branch}):`),
+  );
+
   const git = (args: string[]) => Effect.tryPromise(() => gitRun(args)).pipe(Effect.ignore);
-  return git(["branch", "-D", branch]).pipe(
+  return removeStaleWorktree.pipe(
+    Effect.andThen(git(["branch", "-D", branch])),
     Effect.andThen(git(["push", "origin", "--delete", branch])),
   );
 };
