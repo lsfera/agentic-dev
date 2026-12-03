@@ -178,6 +178,66 @@ test("main loop: refuses to start without the GitHub App configured", async () =
   }
 });
 
+test("main loop: a failed issue is retried in the same run even when the tick fires between inFlight-empty and label-restore (#229)", async () => {
+  // This test reproduces the race where handleIssue removes the issue from
+  // inFlight (via Effect.ensuring in processIssue) but hasn't yet re-added
+  // ready-for-agent. A tick in that window would see empty inFlight + empty
+  // ready → Stop → early exit without the retry (the bug).
+  //
+  // Mechanics: the gh script tracks label state in a file; "add-label
+  // ready-for-agent" is artificially delayed (300 ms) to widen the race
+  // window. AGENTIC_RECONCILE_INTERVAL_MS=100 makes ticks fire fast enough
+  // to land inside that window. maxRetries=2 means 3 total attempts, after
+  // which retries are exhausted and the loop exits cleanly.
+  const fx = fixture('[{"number":7,"labels":[{"name":"ready-for-agent"}],"body":""}]');
+  const labelFile = join(fx.root, "has_ready_label");
+  const readyJson = join(fx.root, "ready.json");
+  // Issue starts with ready-for-agent.
+  writeFileSync(labelFile, "1");
+  // Rewrite gh to track the ready-for-agent label state dynamically.
+  writeFileSync(
+    join(fx.root, "bin", "gh"),
+    `#!/bin/sh
+echo "gh $*" >> "${fx.calls}"
+case "$*" in
+  *"issue edit"*"--remove-label ready-for-agent"*)
+    rm -f "${labelFile}"; echo ok ;;
+  *"issue edit"*"--add-label ready-for-agent"*)
+    sleep 0.3
+    echo 1 > "${labelFile}"
+    echo ok ;;
+  *"--label ready-for-agent"*)
+    if [ -f "${labelFile}" ]; then cat "${readyJson}"; else echo '[]'; fi ;;
+  *"issue list"*|*"pr list"*|*"dependencies/blocked_by"*) echo '[]' ;;
+  *"issue view"*) echo '{"number":7,"title":"t","body":"b","labels":[]}' ;;
+  *) echo ok ;;
+esac`,
+  );
+  chmodSync(join(fx.root, "bin", "gh"), 0o755);
+  const env = { ...fx.env, AGENTIC_RECONCILE_INTERVAL_MS: "100" };
+  try {
+    const out = await new Promise<{ code: number | null; text: string }>((resolve, reject) => {
+      const child = spawn(TSX, [MAIN], { cwd: fx.work, env });
+      let text = "";
+      const timer = setTimeout(
+        () => { child.kill("SIGKILL"); reject(new Error(`timed out:\n${text}`)); },
+        30_000,
+      );
+      child.stdout.on("data", (d: Buffer) => (text += d));
+      child.stderr.on("data", (d: Buffer) => (text += d));
+      child.on("close", (code: number | null) => { clearTimeout(timer); resolve({ code, text }); });
+    });
+    // All three attempts (1 initial + 2 retries) must run in the same process.
+    assert.match(out.text, /#7 failed — re-queuing for retry \(1\/2\)/);
+    assert.match(out.text, /#7 failed — re-queuing for retry \(2\/2\)/);
+    assert.match(out.text, /retries exhausted/);
+    assert.match(out.text, /nothing ready, nothing in flight — done/);
+    assert.equal(out.code, 0, out.text);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
 test("main loop: a token failure after startup parks the issue (no retry used) and stops gracefully (AC-17)", async () => {
   const fx = fixture('[{"number":7,"labels":[{"name":"ready-for-agent"}],"body":""}]');
   shortLivedTokens = true; // the startup token is already inside the refresh margin
