@@ -13,6 +13,12 @@ There are two ways to drive the workflow:
 Both modes use the same slash commands. `/exec` detects the context automatically
 (`AGENTIC_IN_CONTAINER` env var, baked into the image) and routes correctly.
 
+## Code and tests
+
+The orchestrator is TypeScript in `.sandcastle/`. Check a change with
+`cd .sandcastle && npm run typecheck && npm test` (run `npm install` first in a fresh checkout),
+and the docs with `node scripts/check-docs.mjs`.
+
 ## Execution environment
 
 - **Use `/exec` for all shell commands**, never the Bash tool directly.
