@@ -60,6 +60,11 @@ export interface Policy {
   readonly mode: Mode;
   /** Maximum retries per issue within a single orchestrator run (default 2). */
   readonly maxRetries?: number;
+  /** M3 flow: review only after green CI, with bounded fix-up rounds. Off until
+   *  the orchestrator feeds the reducer the events it needs. */
+  readonly pipeline?: boolean;
+  /** Maximum fix-up rounds per PR before a human takes over (default 2). */
+  readonly maxFixupRounds?: number;
 }
 
 export interface State {
@@ -70,6 +75,8 @@ export interface State {
   readonly inFlight: number[];
   /** Per-issue count of SandboxFailed events dispatched this run (default {}). */
   readonly failedAttempts?: Record<number, number>;
+  /** Fix-up rounds already started for each issue's open PR (default {}). */
+  readonly fixupRounds?: Record<number, number>;
 }
 
 export type Event =
@@ -77,11 +84,15 @@ export type Event =
   | { type: "PrMerged"; pr: Pr }
   | { type: "SandboxFinished"; issue: number; pr: Pr }
   | { type: "SandboxFailed"; issue: number }
-  | { type: "ReviewFinished"; issue: number; pr: Pr; verdict: ReviewVerdict };
+  | { type: "ReviewFinished"; issue: number; pr: Pr; verdict: ReviewVerdict; details?: string }
+  | { type: "CiFinished"; pr: Pr; status: "success" | "failure"; details?: string }
+  | { type: "FixupFinished"; pr: Pr }
+  | { type: "FixupFailed"; pr: Pr };
 
 export type Action =
   | { type: "StartSandbox"; issueId: number }
   | { type: "StartReview"; pr: Pr }
+  | { type: "StartFixup"; pr: Pr; brief: string }
   | { type: "EnableAutoMerge"; pr: Pr }
   | { type: "Relabel"; issueId: number; label: string }
   | { type: "RemoveLabel"; issueId: number; label: string }
@@ -98,9 +109,16 @@ export function reduce(state: State, event: Event): Action[] {
     case "SandboxFinished":
       return onSandboxFinished(state, event);
     case "ReviewFinished":
-      return onReviewFinished(event);
+      return onReviewFinished(state, event);
     case "SandboxFailed":
       return onSandboxFailed(state, event);
+    case "CiFinished":
+      return onCiFinished(state, event);
+    case "FixupFinished":
+      // The fix-up pushed to the PR branch: nothing to do until CI reports.
+      return [];
+    case "FixupFailed":
+      return state.policy.pipeline ? [fixupOrWait(state, event.pr, "The previous fix-up failed.")] : [];
   }
 }
 
@@ -137,6 +155,10 @@ function onPrMerged(state: State, mergedPr: Pr): Action[] {
 }
 
 function onSandboxFinished(state: State, event: { issue: number; pr: Pr }): Action[] {
+  if (state.policy.mode === "afk" && state.policy.pipeline) {
+    // The review waits for CiFinished(success).
+    return [{ type: "RemoveLabel", issueId: event.issue, label: IN_PROGRESS_LABEL }];
+  }
   if (state.policy.mode === "afk") {
     // Label actions come BEFORE StartReview: main.ts processes this array in
     // order, and StartReview's handling awaits the full review inline (an LLM
@@ -157,17 +179,46 @@ function onSandboxFinished(state: State, event: { issue: number; pr: Pr }): Acti
   ];
 }
 
-function onReviewFinished(event: { issue: number; pr: Pr; verdict: ReviewVerdict }): Action[] {
+/** Another fix-up round while the budget lasts; hitl always goes to the human. */
+function fixupOrWait(state: State, pr: Pr, brief: string): Action {
+  const rounds = (state.fixupRounds ?? {})[pr.issue] ?? 0;
+  const max = state.policy.maxFixupRounds ?? 2;
+  return state.policy.mode === "afk" && rounds < max
+    ? { type: "StartFixup", pr, brief }
+    : { type: "WaitForHuman", pr };
+}
+
+const withDetails = (headline: string, details: string | undefined): string =>
+  details ? `${headline}\n\n${details}` : headline;
+
+function onCiFinished(state: State, event: { pr: Pr; status: "success" | "failure"; details?: string }): Action[] {
+  if (!state.policy.pipeline) return [];
+  if (event.status === "failure") {
+    return [fixupOrWait(state, event.pr, withDetails("CI failed on the pull request.", event.details))];
+  }
+  if (state.policy.mode !== "afk") return [];
+  // Label first, for the same crash-recovery reason as in onSandboxFinished.
+  return [
+    { type: "Relabel", issueId: event.pr.issue, label: IN_REVIEW_LABEL },
+    { type: "StartReview", pr: event.pr },
+  ];
+}
+
+function onReviewFinished(
+  state: State,
+  event: { issue: number; pr: Pr; verdict: ReviewVerdict; details?: string },
+): Action[] {
   if (event.verdict === "pass") {
     return [
       { type: "EnableAutoMerge", pr: event.pr },
       { type: "RemoveLabel", issueId: event.issue, label: IN_REVIEW_LABEL },
     ];
   }
-  return [
-    { type: "WaitForHuman", pr: event.pr },
-    { type: "RemoveLabel", issueId: event.issue, label: IN_REVIEW_LABEL },
-  ];
+  const removeLabel: Action = { type: "RemoveLabel", issueId: event.issue, label: IN_REVIEW_LABEL };
+  if (state.policy.pipeline) {
+    return [removeLabel, fixupOrWait(state, event.pr, withDetails("The review requested changes.", event.details))];
+  }
+  return [{ type: "WaitForHuman", pr: event.pr }, removeLabel];
 }
 
 function onSandboxFailed(state: State, event: { issue: number }): Action[] {
