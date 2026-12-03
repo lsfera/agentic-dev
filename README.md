@@ -21,7 +21,8 @@ curl -fsSL -o .devcontainer/docker-compose.yml \
 docker compose -f .devcontainer/docker-compose.yml up -d   # standalone — no .env, no init.sh
 #  …drive the workflow with Claude (cockpit, no host setup):
 docker compose -f .devcontainer/docker-compose.yml exec -it devcontainer cockpit
-#  then: /grill-me-with-docs → /to-prd → /to-issues → /afk | /hitl …
+#  then: /setup-matt-pocock-skills → /grill-with-docs → /to-spec → /to-tickets → /afk | /hitl …
+#  (or: /grill-me-with-docs → /to-prd → /to-issues → /afk | /hitl …)
 docker compose -f .devcontainer/docker-compose.yml down
 ```
 
@@ -130,18 +131,39 @@ End to end, from a clean checkout to merged work:
    - Add `mcp__docker__run_command` to the `allow` list in `.claude/settings.local.json` (see [Permissions](#permissions)).
    - Make sure the docker MCP server targets your project's compose project (see [Sandbox wiring](#sandbox-wiring)).
 2. **Boot the sandbox** in your project: `docker compose -f .devcontainer/docker-compose.yml up -d`. *(Developing this repo? Use `./up.sh <folder>` — see [Local development & dogfood](#local-development--dogfood).)*
-3. **`/grill-me-with-docs`** — Claude interviews you and reads any docs you point at, producing `docs/grill-output.md` (generated in *your* project; this repo only commits its own `docs/prd.md`).
-4. **`/to-prd`** — turns the interview into a structured `docs/prd.md`.
-5. **`/to-issues`** — breaks the PRD into **vertical slices** as GitHub issues. Unblocked issues get the `ready-for-agent` label.
-6. **Implement** — pick one:
+3. **Define your work** using one of these flows:
+
+   **Upstream flow** (recommended — uses the `mattpocock-skills` plugin):
+   - **`/setup-matt-pocock-skills`** — installs the [mattpocock/skills](https://github.com/mattpocock/skills) plugin (one-time per container; baked into the published image, so this is a no-op there).
+   - **`/grill-with-docs`** — Claude interviews you and reads any docs you point at.
+   - **`/to-spec`** — turns the interview into a structured spec.
+   - **`/to-tickets`** — breaks the spec into **vertical slices** as GitHub issues. Unblocked issues get `ready-for-agent`.
+
+   **Alternative flow** (sandcastle-coupled commands, always available):
+   - **`/grill-me-with-docs`** — interview, producing `docs/grill-output.md`.
+   - **`/to-prd`** — structured `docs/prd.md`.
+   - **`/to-issues`** — GitHub issues from the PRD, `ready-for-agent` on unblocked ones.
+
+4. **Implement** — pick one:
    - **`/afk`** — autonomous: spawns one sub-agent per `ready-for-agent` issue, implements with `/tdd`, commits, closes, and re-labels newly-unblocked dependents. No interruptions.
    - **`/hitl`** — same, but pauses for your approval between issues.
-7. **Review & merge** the resulting commits/PRs as usual.
-8. **Tear down** when finished: `docker compose -f .devcontainer/docker-compose.yml down` (or `./down.sh <folder>`).
+5. **Review & merge** the resulting commits/PRs as usual.
+6. **Tear down** when finished: `docker compose -f .devcontainer/docker-compose.yml down` (or `./down.sh <folder>`).
 
 Each implementation sub-agent is constrained to: the issue body verbatim, `/exec` for all shell (never host Bash), scope limited to that issue's files, no pushing to main, no extra dependencies, and `/tdd` discipline.
 
 ## Slash commands
+
+**Upstream flow** (from the `mattpocock-skills` plugin — install once with `/setup-matt-pocock-skills`):
+
+| Command | Phase | Output |
+|---------|-------|--------|
+| `/setup-matt-pocock-skills` | Install the upstream skills plugin | plugin installed in `~/.claude` |
+| `/grill-with-docs` | Interview — ask questions, read provided docs | domain model + notes |
+| `/to-spec` | Structure the requirements | spec document |
+| `/to-tickets` | Break spec into vertical slices | GitHub issues (label: `ready-for-agent`) |
+
+**Sandcastle-coupled commands** (always available):
 
 | Command | Phase | Output |
 |---------|-------|--------|
@@ -160,8 +182,8 @@ Supporting commands:
 
 ### Issue lifecycle
 
-- `/to-issues` creates issues as **vertical slices** (end-to-end value, not layers) and applies `ready-for-agent` only to issues with no blockers.
-- `/afk` and `/hitl` pick up **only** `ready-for-agent` issues.
+- `/to-issues` (and `/to-tickets`) create issues as **vertical slices** (end-to-end value, not layers) and apply `ready-for-agent` only to issues with no blockers.
+- `/afk` and `/hitl` pick up **only** `ready-for-agent` issues that are **not** parent specs (issues that have sub-issues are excluded — only leaf implementation issues enter the queue). Both body-referenced blockers and **native GitHub blocking edges** are honoured.
 - After an issue closes, its dependents are re-checked; if all their blockers are now closed, they get `ready-for-agent`.
 - **GitHub is the durable state** — nothing is stored in `/tmp` or local files that would be lost on container restart.
 
