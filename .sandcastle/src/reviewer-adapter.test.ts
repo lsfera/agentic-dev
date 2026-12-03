@@ -6,6 +6,7 @@
  *
  * Run: npm test
  */
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildReviewerPassOneConfig, buildReviewerPassTwoConfig, buildReviewerSandboxConfig, REVIEW_SANDBOX_DIR } from "./reviewer-adapter.ts";
@@ -157,4 +158,12 @@ test("the reviewer sandbox gets resource limits (default, then configured) (#151
   assert.deepEqual(d.limits, { cpus: 4, memory: "8g", pidsLimit: 2048 });
   const c = buildReviewerSandboxConfig({ limits: { cpus: 1, memory: "1g", pidsLimit: 128 } }, CTX);
   assert.deepEqual(c.limits, { cpus: 1, memory: "1g", pidsLimit: 128 });
+});
+
+test("review prompt references domain doc locations (optional)", () => {
+  const config = buildReviewerPassOneConfig({}, STUB_INPUT);
+  const text = readFileSync(config.promptFile, "utf8");
+  assert.ok(text.includes("docs/agents"), `missing docs/agents reference`);
+  assert.ok(text.includes("GLOSSARY.md"), `missing GLOSSARY.md reference`);
+  assert.ok(text.includes("docs/adr"), `missing docs/adr reference`);
 });

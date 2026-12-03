@@ -13,7 +13,7 @@ The branch `{{BRANCH}}` has been pushed and a PR is open. Your job:
 The PR branch is checked out, read-only, at `{{REVIEW_DIR}}`. Work from there.
 
 1. Run `git -C {{REVIEW_DIR}} diff origin/{{BASE_BRANCH}}...{{BRANCH}}` to see the diff.
-2. Read any ADR files in `{{REVIEW_DIR}}/docs/adr/` that are relevant to the changes.
+2. Read any domain docs that are present in `{{REVIEW_DIR}}`: `docs/agents/*.md` (agent conventions), `GLOSSARY.md` (terminology), and `docs/adr/` (architecture decision records). These are optional — skip any that don't exist.
 3. Check each acceptance criterion from the issue body against the diff.
 4. Form a verdict: **pass** if all acceptance criteria are met and no convention is violated; **changes-requested** otherwise.
 

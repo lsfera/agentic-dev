@@ -6,6 +6,15 @@ You are implementing GitHub issue #{{ISSUE_NUMBER}}: "{{ISSUE_TITLE}}"
 ## Memory from previous runs
 {{MEMORY_CONTEXT}}
 
+## Domain docs (read if present)
+
+If this project has any of the following, read them before implementing:
+- `docs/agents/*.md` — agent-specific conventions and role guidance
+- `GLOSSARY.md` — project terminology
+- `docs/adr/` — architecture decision records
+
+These locations are optional; skip them if the project doesn't have them.
+
 ## Scope guardrails
 - Only modify files directly required by this issue.
 - Do not modify, close, or reference other issues.
