@@ -84,6 +84,21 @@ foreground as before.
 
 ## Development workflow
 
+**Upstream flow** (using the `mattpocock-skills` plugin, available after `/setup-matt-pocock-skills`):
+
+```
+./up.sh .                  →  sandbox up at /workspaces/<project>
+/setup-matt-pocock-skills  →  install mattpocock/skills plugin (one-time per container)
+/grill-with-docs           →  interview + domain model
+/to-spec                   →  structured spec
+/to-tickets                →  GitHub issues (vertical slices, label: ready-for-agent)
+/afk                       →  autonomous: sub-agent per issue, no interruptions
+/hitl                      →  reviewed: sub-agent per issue, approve between each
+./down.sh <folder>         →  tear down when done
+```
+
+**Alternative flow** (sandcastle-coupled commands, always available):
+
 ```
 ./up.sh .             →  sandbox up at /workspaces/<project>
 /grill-me-with-docs   →  interview + docs/grill-output.md
@@ -108,8 +123,8 @@ fallback). This is what cockpit mode depends on.
 
 ### Issue lifecycle
 
-- `to-issues` creates issues as vertical slices and applies `ready-for-agent` to unblocked ones.
-- `afk`/`hitl` pick up only `ready-for-agent` issues.
+- `to-issues` (and `to-tickets`) create issues as vertical slices and apply `ready-for-agent` to unblocked ones.
+- `afk`/`hitl` pick up only `ready-for-agent` issues that are **not** parent specs (issues with sub-issues are excluded — only leaf implementation issues enter the queue). Both body-referenced and native GitHub blocking edges are honoured.
 - After each close, dependents are checked and labelled if now unblocked.
 - GitHub issues are the durable state — nothing is stored locally.
 

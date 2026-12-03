@@ -10,7 +10,7 @@ usage are in the [README](../README.md); the agent operating contract is
 
 | Layer | What | Notes |
 |-------|------|-------|
-| Definition | `/grill-me-with-docs` → `/to-prd` → `/to-issues` | Produces GitHub issues as vertical slices; GitHub issues are the only durable state (ADR-0005) |
+| Definition | `/setup-matt-pocock-skills` → `/grill-with-docs` → `/to-spec` → `/to-tickets` (or `/grill-me-with-docs` → `/to-prd` → `/to-issues`) | Produces GitHub issues as vertical slices; GitHub issues are the only durable state (ADR-0005) |
 | Driver | Claude Code, **host-driven** (via `/exec` + docker MCP) or **cockpit** (inside the outer devcontainer) | `/exec` is the single shell boundary and detects context via `AGENTIC_IN_CONTAINER` (ADR-0005, ADR-0018) |
 | Orchestrator | Effect 4 program in `.sandcastle/src/`, built on sandcastle, run by `afk` / `hitl` → `.sandcastle/run.sh` | Long-lived listener, runs in the outer devcontainer (ADR-0005, ADR-0008, ADR-0028) |
 | Agentic sandbox | Disposable inner container per issue (Claude tier or opencode/Ollama tier) | Git-isolated; sibling container via docker-outside-of-docker (ADR-0001, ADR-0019). What it does and doesn't share with the host and other sandboxes: ADR-0032 |
@@ -20,7 +20,7 @@ usage are in the [README](../README.md); the agent operating contract is
 - **Self-contained per project**: each project holds its own `.devcontainer/`; the container is named per project (`DEVCONTAINER_NAME`) (ADR-0012).
 - **Path-matched mount**: the workspace is also bind-mounted at its absolute host path and the orchestrator runs from there, so sandcastle worktrees resolve correctly for sibling containers (ADR-0011).
 - **Published image** (`ghcr.io/lsfera/agentic-dev/devcontainer`) bakes the orchestrator, workflow slash commands (upstream skills install as a Claude plugin, ADR-0029); the compose file boots standalone with fallbacks for every variable (ADR-0015, 0016, 0017).
-- **Git auth** uses the host ssh-agent socket, not a `~/.ssh` mount (ADR-0026).
+- **Git auth**: the host ssh-agent socket is mounted for the user's own git operations (ADR-0026); the orchestrator's fetches and pushes authenticate with a short-lived token from an **author GitHub App** installed on this repository — not the user's ssh key (ADR-0031).
 - **Claude state** persists on the host in `~/.devcontainer-claude/`.
 
 ## Inner sandboxes
@@ -32,6 +32,8 @@ usage are in the [README](../README.md); the agent operating contract is
 - **Auth and concurrency**: Claude subscription OAuth token via `CLAUDE_CODE_OAUTH_TOKEN`; execution is serial because one seat shapes concurrency (ADR-0003).
 
 ## Issue → merge pipeline
+
+The orchestrator's `IssueSource.listReady()` merges body-referenced blockers with **native GitHub blocking edges** (the "blocked by" relationship GitHub tracks natively) and excludes issues that are **parent specs** (issues with sub-issues, i.e. `subIssuesSummary.total > 0`), so only leaf implementation issues reach the queue.
 
 1. `ready-for-agent` issue is claimed → label `agent:in-progress` (ADR-0021).
 2. Sandbox implements with `/tdd`, commits, and a PR is opened → `agent:in-review`.
