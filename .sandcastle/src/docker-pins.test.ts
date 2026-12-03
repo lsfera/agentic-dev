@@ -144,3 +144,25 @@ test("headroom service is published on host loopback only and acknowledges the b
   assert.doesNotMatch(content, /- "8787:8787"/);
   assert.match(content, /HEADROOM_ALLOW_UNAUTHENTICATED_BIND: "1"/, "0.45+ refuses --host 0.0.0.0 without this");
 });
+
+// ─── publish-devcontainer (#200) ─────────────────────────────────────────────
+
+const publishWorkflow = join(root, ".github", "workflows", "publish-devcontainer.yml");
+
+test("publish-devcontainer builds each architecture natively, without QEMU (#200)", () => {
+  const content = readFile(publishWorkflow);
+  assert.doesNotMatch(content, /uses:\s*docker\/setup-qemu-action/, "emulated builds crash installing Claude Code");
+  assert.match(content, /arch: amd64\s+runner: ubuntu-latest/);
+  assert.match(content, /arch: arm64\s+runner: ubuntu-24\.04-arm/);
+  assert.match(content, /--platform "linux\/\$ARCH"/, "each leg builds only its own platform");
+});
+
+test("publish-devcontainer moves public tags only after both architectures built (#200)", () => {
+  const content = readFile(publishWorkflow);
+  const publish = content.slice(content.indexOf("\n  publish:"));
+  assert.match(publish, /needs: build/, "a failed leg must stop the manifest");
+  assert.doesNotMatch(publish, /if:.*always\(\)/);
+  assert.match(publish, /imagetools create .*"\$STAGING-amd64" "\$STAGING-arm64"/);
+  const build = content.slice(content.indexOf("\n  build:"), content.indexOf("\n  publish:"));
+  assert.doesNotMatch(build, /metadata-action/, "the build legs must not push latest/branch/sha tags");
+});

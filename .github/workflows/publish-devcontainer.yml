@@ -9,7 +9,9 @@ name: publish-devcontainer
 # are applied by the devcontainer CLI, NOT the Dockerfile, so a plain `docker
 # build` would produce a broken image — we build with `devcontainer build`.
 # Multi-arch (amd64 + arm64) because adopters run it on Apple-Silicon Docker
-# Desktop as well as amd64 hosts.
+# Desktop as well as amd64 hosts. Each architecture is built on a runner of that
+# architecture and the two are joined into one manifest afterwards: under QEMU
+# emulation the Claude Code install crashed with "Illegal instruction" (#200).
 #
 # NOTE: built from devcontainer.build.json, a dockerfile-based config that mirrors
 # devcontainer.json's Dockerfile + features. The CLI rejects `--platform`/`--push`
@@ -29,6 +31,12 @@ on:
       # everything since — review gate, retry, memory — was baked-image-stale).
       - ".sandcastle/**"
       - ".github/workflows/publish-devcontainer.yml"
+  # Build both architectures, pushing nothing, when the image definition changes.
+  pull_request:
+    branches: [main]
+    paths:
+      - ".devcontainer/**"
+      - ".github/workflows/publish-devcontainer.yml"
   workflow_dispatch:
 
 permissions:
@@ -36,17 +44,58 @@ permissions:
   packages: write
 
 jobs:
-  publish:
-    runs-on: ubuntu-latest
-    # The arm64 leg builds under QEMU emulation (nvm + features + Claude CLI), so
-    # give it generous headroom.
-    timeout-minutes: 90
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up QEMU (cross-arch builds)
-        uses: docker/setup-qemu-action@v4
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
 
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install devcontainer CLI
+        run: npm install -g @devcontainers/cli
+
+      # Pushes only a per-run, per-arch staging tag; the public tags are moved by
+      # the publish job once both architectures have built.
+      - name: Build (${{ matrix.arch }})
+        env:
+          ARCH: ${{ matrix.arch }}
+          PUSH: ${{ github.event_name != 'pull_request' }}
+          # Baked into the image (devcontainer.build.json build.args → Dockerfile):
+          # the orchestrator source is cloned at this exact commit (ADR-0016).
+          AGENTIC_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          devcontainer build \
+            --workspace-folder . \
+            --config .devcontainer/devcontainer.build.json \
+            --platform "linux/$ARCH" \
+            --push "$PUSH" \
+            --image-name "ghcr.io/${GITHUB_REPOSITORY,,}/devcontainer:build-${GITHUB_RUN_ID}-${ARCH}"
+
+  # Skipped if either build leg fails, so a partial manifest is never published.
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -69,24 +118,27 @@ jobs:
             type=sha
             type=raw,value=latest,enable={{is_default_branch}}
 
-      - name: Install devcontainer CLI
-        run: npm install -g @devcontainers/cli
-
-      - name: Build and push (multi-arch)
+      # The staging tags are left in place: the published manifest refers to the
+      # same per-arch images, so deleting those package versions would break it.
+      - name: Join both architectures into one manifest
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
-          # Baked into the image (devcontainer.build.json build.args → Dockerfile):
-          # the orchestrator source is cloned at this exact commit (ADR-0016).
-          AGENTIC_REF: ${{ github.sha }}
         run: |
-          # metadata-action emits one tag per line; pass each as --image-name.
-          names=()
+          STAGING="ghcr.io/${GITHUB_REPOSITORY,,}/devcontainer:build-${GITHUB_RUN_ID}"
+          # metadata-action emits one tag per line.
+          tags=()
           while IFS= read -r t; do
-            [ -n "$t" ] && names+=(--image-name "$t")
+            [ -n "$t" ] && tags+=(--tag "$t")
           done <<< "$TAGS"
-          devcontainer build \
-            --workspace-folder . \
-            --config .devcontainer/devcontainer.build.json \
-            --platform linux/amd64,linux/arm64 \
-            --push true \
-            "${names[@]}"
+          docker buildx imagetools create "${tags[@]}" "$STAGING-amd64" "$STAGING-arm64"
+
+      - name: Check the published manifest has both platforms
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          first="$(head -n1 <<< "$TAGS")"
+          platforms="$(docker buildx imagetools inspect "$first" \
+            --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}}{{println}}{{end}}')"
+          for p in linux/amd64 linux/arm64; do
+            grep -qx "$p" <<< "$platforms" || { echo "$first is missing $p" >&2; exit 1; }
+          done

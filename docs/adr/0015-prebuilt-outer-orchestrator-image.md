@@ -47,7 +47,26 @@ linux/arm64` succeeds (and on the compose config yields an image with `node`,
   workflow's validation caught and fixed it.
 - The arm64 leg builds under QEMU emulation, so the job is slow (generous
   `timeout-minutes`). If it becomes a bottleneck, switch to native per-arch
-  runners (`ubuntu-24.04-arm`) with a manifest-merge step.
+  runners (`ubuntu-24.04-arm`) with a manifest-merge step. (Done: see the 2026-12-03 addendum.)
 - Path-scoped to `.devcontainer/**` on `main`, plus every `v*` tag and manual
   dispatch — kept in a separate workflow from the inner images so a change to one
   image type does not rebuild the other.
+
+## Addendum (2026-12-03): native per-arch builds replace QEMU (#200)
+
+The emulated arm64 leg started crashing while installing Claude Code (`qemu: uncaught target
+signal 4 (Illegal instruction)`), in 3 of 16 runs on `main`. The "switch to native per-arch
+runners" step anticipated above is now done:
+
+- A `build` matrix builds `linux/amd64` on `ubuntu-latest` and `linux/arm64` on `ubuntu-24.04-arm`,
+  with no emulation. Each leg pushes only a staging tag, `build-<run id>-<arch>`.
+- A `publish` job, which runs only when both legs succeeded, joins the two with
+  `docker buildx imagetools create` under the semver / branch / sha / `latest` tags and checks
+  that both platforms are present.
+- Pull requests that touch the image definition build both architectures and push nothing.
+
+Consequence: the staging tags accumulate in GHCR. They are not deleted, because the published
+manifests refer to the same per-arch images.
+
+This applies to the outer image only. The inner sandbox images (`publish-images.yml`, ADR-0014)
+still build arm64 under QEMU.
