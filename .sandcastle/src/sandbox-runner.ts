@@ -34,6 +34,7 @@ import { Effect } from "effect";
 import { retryEffect } from "./retry.ts";
 import { SandboxError } from "./errors.ts";
 import { progressReporter, runLogging } from "./progress.ts";
+import { ensureUpstreamSkills, stagedUpstreamSkillsDir } from "./upstream-skills.ts";
 import type { KnownSecret } from "./secret-scan.ts";
 
 const _dir = dirname(fileURLToPath(import.meta.url));
@@ -250,15 +251,14 @@ export function buildAgentInput(
   const base = buildTierInput(opts, issue, memoryContext);
   const userInstalls = opts.skillsDir ? parseSkillsDirs(opts.skillsDir).map(skillsInstall) : [];
   const allCopies = [...(base.copyToWorktree ?? []), ...userInstalls.map((i) => i.copy)];
-  // Upstream skills mount: resolved via import.meta.url so the same absolute
-  // path works whether the orchestrator runs from the workspace copy or the
-  // baked image at /opt/agentic-orchestrator (ADR-0033).
+  // Upstream skills mount: a copy inside the project, which the host Docker
+  // daemon can see wherever the orchestrator itself runs from (ADR-0033).
   return {
     ...base,
     mounts: [
       ...(base.mounts ?? []),
       {
-        hostPath: join(_dir, '..', 'skills', 'upstream'),
+        hostPath: stagedUpstreamSkillsDir(opts.cwd ?? process.cwd()),
         sandboxPath: UPSTREAM_SKILLS_SANDBOX_PATH,
         readonly: true as const,
       },
@@ -357,8 +357,10 @@ export class SandboxRunner {
     const agentInput = buildAgentInput(opts, issue, memoryContext);
 
     const acquire = Effect.tryPromise({
-      try: () =>
-        createSandbox({
+      try: async () => {
+        // The mount source must exist before docker() sees it.
+        ensureUpstreamSkills(opts.cwd ?? process.cwd());
+        return createSandbox({
           branch,
           sandbox: docker(buildAgentDockerOptions(opts, agentInput)),
           cwd: opts.cwd,
@@ -366,7 +368,8 @@ export class SandboxRunner {
           hooks: agentInput.onSandboxReady
             ? { sandbox: { onSandboxReady: agentInput.onSandboxReady } }
             : undefined,
-        }),
+        });
+      },
       catch: (cause) => new SandboxError({ op: "createSandbox", cause }),
     });
     const sandboxResource = Effect.acquireRelease(acquire, (sandbox) =>

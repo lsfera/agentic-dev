@@ -72,3 +72,17 @@ does not modify the two-pass produce→extract flow or its output schema.
 - ADR-0016: `cp -a /tmp/agentic-src/.sandcastle/. /opt/agentic-orchestrator/`
   bakes `.sandcastle/skills/` into the outer image, making the mount available
   for projects that use the published image.
+
+## Addendum 2026-12-03: mount a copy inside the project
+
+The mount source above was wrong for the baked orchestrator. Docker resolves
+bind-mount sources on the host, and `/opt/agentic-orchestrator` exists only inside
+the devcontainer, so the mount was empty and the install hook failed every
+implementer and reviewer sandbox. Resolving the path with `import.meta.url` only
+works when the orchestrator source is itself under the path-matched project
+(ADR-0011), as in this repository.
+
+`upstream-skills.ts` now copies the vendored directory to
+`.sandcastle/upstream-skills/` in the project before a sandbox starts, and both
+sandbox kinds mount that copy. The first start in a process replaces any earlier
+copy; the directory ignores itself in git, so adopters change nothing.
