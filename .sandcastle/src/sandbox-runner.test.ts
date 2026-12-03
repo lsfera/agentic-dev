@@ -278,3 +278,12 @@ test("local tier prompt tells the agent where to learn the project's test comman
     assert.ok(text.includes(source), `should point at ${source}`);
   }
 });
+
+for (const tier of ["claude", "local"] as const) {
+  test(`${tier} tier prompt references domain doc locations (optional)`, () => {
+    const text = readFileSync(buildAgentInput({ tier }, STUB_ISSUE).promptFile, "utf8");
+    assert.ok(text.includes("docs/agents"), `missing docs/agents reference`);
+    assert.ok(text.includes("GLOSSARY.md"), `missing GLOSSARY.md reference`);
+    assert.ok(text.includes("docs/adr"), `missing docs/adr reference`);
+  });
+}

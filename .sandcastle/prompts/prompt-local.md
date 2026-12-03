@@ -7,7 +7,7 @@ MEMORY FROM PREVIOUS RUNS:
 {{MEMORY_CONTEXT}}
 
 You are at the root of the repository. Steps:
-1. Learn how this project works: read `AGENTS.md`, `CLAUDE.md` or `README.md` if present, and list the files. Use the project's own language, layout and test command. If the docs do not name a test command, infer it from the manifest (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `*.csproj` or `*.sln`).
+1. Learn how this project works: read `AGENTS.md`, `CLAUDE.md` or `README.md` if present, and list the files. Use the project's own language, layout and test command. If the docs do not name a test command, infer it from the manifest (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `*.csproj` or `*.sln`). Also read `docs/agents/*.md`, `GLOSSARY.md`, and `docs/adr/` if they exist — these carry agent conventions, terminology, and architecture decisions specific to this project.
 2. Read the source files the task concerns with your read tool.
 3. Make the change with your edit tool.
 4. Run the project's tests — fix until they pass.
