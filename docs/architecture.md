@@ -15,6 +15,36 @@ usage are in the [README](../README.md); the agent operating contract is
 | Orchestrator | Effect 4 program in `.sandcastle/src/`, built on sandcastle, run by `afk` / `hitl` → `.sandcastle/run.sh` | Long-lived listener, runs in the outer devcontainer (ADR-0005, ADR-0008, ADR-0028) |
 | Agentic sandbox | Disposable inner container per issue (Claude tier or opencode/Ollama tier) | Git-isolated; sibling container via docker-outside-of-docker (ADR-0001, ADR-0019). What it does and doesn't share with the host and other sandboxes: ADR-0032 |
 
+## Overview
+
+```mermaid
+flowchart TB
+    gh[("GitHub<br/>issues, labels, PRs, CI")]
+    claude["Claude API"]
+
+    subgraph host["Host: Docker daemon"]
+        subgraph outer["Outer devcontainer (long-lived)"]
+            orch["Orchestrator<br/>afk / hitl"]
+        end
+        subgraph inner["Agentic sandboxes (disposable, one per run)"]
+            impl["Implement or fix-up<br/>claude or local tier"]
+            rev["Reviewer<br/>no GitHub credentials"]
+        end
+        ollama["Ollama<br/>(local tier)"]
+    end
+
+    orch -->|"gh: issues and PRs (GH_TOKEN)"| gh
+    orch -->|"fetch and push (author App token)"| gh
+    gh -.->|"PR merged, via smee.io (optional)"| orch
+    orch -->|"starts through the Docker socket"| impl
+    orch -->|"starts with a snapshot of the branch"| rev
+    impl -->|"commits on agent/issue-N"| orch
+    rev -->|"verdict"| orch
+    impl -->|"claude tier"| claude
+    rev --> claude
+    impl -->|"local tier"| ollama
+```
+
 ## Outer devcontainer
 
 - **Self-contained per project**: each project holds its own `.devcontainer/`; the container is named per project (`DEVCONTAINER_NAME`) (ADR-0012).
@@ -35,6 +65,36 @@ usage are in the [README](../README.md); the agent operating contract is
 
 The orchestrator's `IssueSource.listReady()` merges body-referenced blockers with **native GitHub blocking edges** (the "blocked by" relationship GitHub tracks natively) and excludes issues that are **parent specs** (issues with sub-issues, i.e. `subIssuesSummary.total > 0`), so only leaf implementation issues reach the queue.
 
+```mermaid
+flowchart TD
+    ready(["Issue labelled ready-for-agent"]) --> run["Sandbox implements<br/>agent:in-progress"]
+    run -->|"error or no commits"| budget{"Retries left?"}
+    budget -->|"yes"| ready
+    budget -->|"no"| parked["Left unlabelled, with a comment"]
+    run -->|"secret found in commits"| human(["ready-for-human"])
+    run -->|"commits"| pr["Orchestrator pushes and opens a PR"]
+
+    pr --> mode{"Mode"}
+    mode -->|"hitl"| manual["A person reviews and merges"]
+    mode -->|"afk"| review["AI review<br/>agent:in-review"]
+    review -->|"pass"| auto["Auto-merge once required CI is green"]
+    review -->|"changes requested or failure"| manual
+
+    mode -->|"afk with AGENTIC_PIPELINE=1"| ci{"CI result"}
+    ci -->|"green"| preview{"AI review"}
+    preview -->|"pass"| auto
+    preview -->|"changes requested"| fix{"Fix-up rounds left? (max 2)"}
+    ci -->|"red"| fix
+    preview -->|"no usable result"| human
+    fix -->|"yes: fix-up pushes to the PR"| ci
+    fix -->|"no"| human
+
+    auto --> merged(["PR merged, issue closed"])
+    manual --> merged
+    merged --> unblock["Unblocked dependents get ready-for-agent"]
+    merged -.->|"AGENTIC_RAG=1"| reindex["Refresh base, reindex the RAG sidecar"]
+```
+
 1. `ready-for-agent` issue is claimed → label `agent:in-progress` (ADR-0021).
 2. Sandbox implements with `/tdd`, commits, and a PR is opened → `agent:in-review`.
 3. **`/afk`**: a read-only reviewer sandbox returns `pass` or `changes-requested` (a failure resolves to `changes-requested`). `pass` enables GitHub-native auto-merge, which lands when required CI is green (ADR-0020). **`/hitl`**: no review sandbox; the PR waits for a human merge while the next ready issue is claimed (ADR-0020). With `AGENTIC_PIPELINE=1`, `/afk` instead waits for CI, reviews only a green PR, runs up to two fix-ups and otherwise labels the issue `ready-for-human` (ADR-0034).
@@ -49,6 +109,51 @@ The orchestrator's `IssueSource.listReady()` merges body-referenced blockers wit
 - **Cross-run memory**: pinned `agent:memory` issue, category-filtered and injected into prompts (ADR-0022).
 - **Context compression**: opt-in headroom proxy via a compose profile (ADR-0023).
 - **Local tier**: opencode + host Ollama (`afk local [model]`) (README, ADR-0019).
+
+### Sidecars and networks
+
+Both sidecars are off unless their compose profile is started.
+
+```mermaid
+flowchart LR
+    subgraph defnet["devcontainer-network"]
+        dev["Outer devcontainer<br/>(orchestrator)"]
+        qdrant[("qdrant")]
+        headroom["headroom<br/>profile: headroom"]
+    end
+    subgraph sbnet["agentic-sandbox-net (MTU 1400)"]
+        sb["Agentic sandbox"]
+    end
+    rag["rag (agentic-rag)<br/>profile: rag<br/>on both networks"]
+    ollama["Ollama on the host"]
+
+    dev -->|"/health, /reindex"| rag
+    sb -->|"MCP: search_code, get_chunk"| rag
+    rag --> qdrant
+    rag -->|"embeddings"| ollama
+    dev -->|"compress the initial prompt"| headroom
+    sb -->|"live session, via host.docker.internal:8787"| headroom
+```
+
+How a run uses the RAG sidecar when `AGENTIC_RAG=1` ([contract](contract-rag.md)):
+
+```mermaid
+sequenceDiagram
+    participant O as Orchestrator
+    participant R as rag sidecar
+    participant S as Sandbox
+    O->>R: GET /health
+    alt contract version 1 and an index for this repository
+        O->>S: start, register the rag MCP server, add the prompt hint
+        S->>R: search_code, get_chunk
+        R-->>S: results from the base branch
+    else anything else
+        O->>S: start without RAG
+    end
+    Note over O: later, a PR merges
+    O->>O: bring origin/base up to date
+    O->>R: POST /reindex (best effort)
+```
 
 ## Repository layout
 

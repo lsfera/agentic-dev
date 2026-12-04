@@ -44,18 +44,23 @@ Don't want to build the images locally? Pull the prebuilt ones from GHCR instead
 
 ## How it fits together
 
+```mermaid
+flowchart LR
+    you["You + Claude Code"]
+    subgraph docker["Docker"]
+        dev["Outer devcontainer<br/>your project at /workspaces/&lt;project&gt;<br/>orchestrator"]
+        sb["Agentic sandboxes<br/>one per issue"]
+    end
+    gh[("GitHub issues and PRs<br/>the durable state")]
+
+    you -->|"host-driven: /exec via docker MCP"| dev
+    you -->|"cockpit: Claude Code inside the container"| dev
+    you -->|"define work as issues"| gh
+    dev -->|"/afk, /hitl"| sb
+    dev <--> gh
 ```
-        host (you + Claude Code)                     Docker
-   ┌──────────────────────────────┐         ┌──────────────────────┐
-   │  /grill /to-prd /to-issues   │         │  service: devcontainer│
-   │  /afk /hitl  ───────────────┐│         │  /workspaces/<project>│
-   │                  /exec      ││ docker  │  (your project bound) │
-   │   mcp__docker__run_command ─┼┼─────────►  vscode user          │
-   │      (service=devcontainer) ││ compose │  docker CLI (DooD)    │
-   └──────────────────────────────┘  exec   └──────────────────────┘
-                  │                                     │
-                  └── GitHub issues = durable state ────┘
-```
+
+[docs/architecture.md](docs/architecture.md) has the detailed diagrams.
 
 There are two ways to drive the workflow; both use the same slash commands, and `/exec` detects the context automatically (`AGENTIC_IN_CONTAINER`):
 
