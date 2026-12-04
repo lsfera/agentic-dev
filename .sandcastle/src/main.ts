@@ -60,7 +60,7 @@ import {
   syncAgentBranchEffect, SANDBOX_NETWORK,
   type ShellExec,
 } from "./infra.ts";
-import { startSmeeListener } from "./webhook.ts";
+import { mergedAgentIssue, startSmeeListener } from "./webhook.ts";
 import { createPipeline, describeFailures, pipelineComment, HUMAN_LABEL, PIPELINE_MARKER, type FixupResult } from "./pipeline.ts";
 import { countPriorFailures, attemptFailedComment, exhaustedComment } from "./attempts.ts";
 import { checkBranchProtection, checkHeadroom, protectionAction } from "./preflight.ts";
@@ -441,24 +441,12 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
 
       if (headers["x-github-event"] !== "pull_request") return;
 
-      type PrPayload = {
-        action?: string;
-        pull_request?: {
-          merged?: boolean;
-          head?: { ref?: string };
-          merge_commit_sha?: string;
-        };
-      };
-      const payload = body as PrPayload;
-      if (payload.action !== "closed" || !payload.pull_request?.merged) return;
+      const issueId = mergedAgentIssue(body);
+      if (issueId === null) return;
 
-      const branch = payload.pull_request.head?.ref ?? "";
-      const issueMatch = branch.match(/^agent\/issue-(\d+)$/);
-      if (!issueMatch) return;
-
-      const issueId = Number(issueMatch[1]);
-      const mergeSha = payload.pull_request.merge_commit_sha ?? "";
-      console.log(`[smee] PR merge: issue #${issueId} branch=${branch} sha=${mergeSha.slice(0, 7)}`);
+      const payload = body as { pull_request?: { merge_commit_sha?: string } };
+      const mergeSha = payload.pull_request?.merge_commit_sha ?? "";
+      console.log(`[smee] PR merge: issue #${issueId} branch=agent/issue-${issueId} sha=${mergeSha.slice(0, 7)}`);
 
       await Effect.runPromise(
         handlePrMerged({ issue: issueId, ciStatus: "success", merged: true }, `smee:${deliveryId}`).pipe(

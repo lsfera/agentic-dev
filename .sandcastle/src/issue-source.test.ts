@@ -75,7 +75,7 @@ test("listReady: closed native blocker with merged agent PR is included in block
   fakeGhRouted({
     "issue list": '[{"number":7,"labels":[{"name":"ready-for-agent"}],"body":"","subIssuesSummary":{"total":0}}]',
     "dependencies/blocked_by": '[{"number":3,"state":"closed"}]',
-    "pr list": '[{"number":10}]',
+    "pr list": '[{"number":10,"isCrossRepository":false}]',
   });
   const issues = await run(new IssueSource().listReady());
   assert.deepEqual(issues[0].blockedBy, [3]);
@@ -110,9 +110,9 @@ test("listReady: failed native blocker lookup surfaces as a typed GhError", asyn
 
 test("listOpenPrs: only agent/issue-N branches; CONFLICTING maps to 'conflicting'", async () => {
   fakeGh(
-    '[{"number":1,"headRefName":"agent/issue-3","mergeable":"CONFLICTING"},' +
-      '{"number":2,"headRefName":"agent/issue-4","mergeable":"MERGEABLE"},' +
-      '{"number":3,"headRefName":"feature/x","mergeable":"MERGEABLE"}]',
+    '[{"number":1,"headRefName":"agent/issue-3","isCrossRepository":false,"mergeable":"CONFLICTING"},' +
+      '{"number":2,"headRefName":"agent/issue-4","isCrossRepository":false,"mergeable":"MERGEABLE"},' +
+      '{"number":3,"headRefName":"feature/x","isCrossRepository":false,"mergeable":"MERGEABLE"}]',
   );
   assert.deepEqual(await run(new IssueSource().listOpenPrs()), [
     { issue: 3, ciStatus: "conflicting", merged: false },
@@ -121,7 +121,7 @@ test("listOpenPrs: only agent/issue-N branches; CONFLICTING maps to 'conflicting
 });
 
 test("listMergedPrs: maps merged agent branches to success", async () => {
-  fakeGh('[{"number":9,"headRefName":"agent/issue-7"}]');
+  fakeGh('[{"number":9,"headRefName":"agent/issue-7","isCrossRepository":false}]');
   assert.deepEqual(await run(new IssueSource().listMergedPrs()), [
     { issue: 7, ciStatus: "success", merged: true },
   ]);
@@ -215,4 +215,33 @@ test("listComments returns only what the orchestrator's own GitHub user wrote", 
     ],
   }));
   assert.deepEqual(await run(new IssueSource().listComments(95)), ["mine"]);
+});
+
+// ─── only the repository's own agent/issue-N branches count ─────────────────
+
+/** A stranger's fork PR, a PR with no origin reported, and a look-alike branch. */
+const impostors = [
+  { number: 1, headRefName: "agent/issue-5", isCrossRepository: true, mergeable: "MERGEABLE" },
+  { number: 2, headRefName: "agent/issue-6", mergeable: "MERGEABLE" },
+  { number: 3, headRefName: "feature/issue-8", isCrossRepository: false, mergeable: "MERGEABLE" },
+  { number: 4, headRefName: "x-agent/issue-9", isCrossRepository: false, mergeable: "MERGEABLE" },
+];
+
+test("listOpenPrs ignores fork PRs and look-alike branches", async () => {
+  fakeGh(JSON.stringify(impostors));
+  assert.deepEqual(await run(new IssueSource().listOpenPrs()), []);
+});
+
+test("listMergedPrs ignores fork PRs and look-alike branches", async () => {
+  fakeGh(JSON.stringify(impostors));
+  assert.deepEqual(await run(new IssueSource().listMergedPrs()), []);
+});
+
+test("a merged fork PR does not resolve a closed native blocker", async () => {
+  fakeGhRouted({
+    "issue list": '[{"number":7,"labels":[],"body":""}]',
+    "dependencies/blocked_by": '[{"number":3,"state":"closed"}]',
+    "pr list --head agent/issue-3": '[{"number":9,"isCrossRepository":true}]',
+  });
+  assert.deepEqual(await run(new IssueSource().listReady()), [{ id: 7, labels: [], blockedBy: [] }]);
 });

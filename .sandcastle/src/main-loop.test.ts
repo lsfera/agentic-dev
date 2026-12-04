@@ -282,7 +282,7 @@ test("main loop with AGENTIC_PIPELINE=1: a marked PR with red CI and no rounds l
       .map((body) => ({ body, viewerDidAuthor: true })),
   };
   writeFileSync(join(fx.root, "pr.json"), JSON.stringify(pr));
-  writeFileSync(join(fx.root, "open.json"), JSON.stringify([{ number: 40, headRefName: "agent/issue-7", mergeable: "MERGEABLE" }]));
+  writeFileSync(join(fx.root, "open.json"), JSON.stringify([{ number: 40, headRefName: "agent/issue-7", isCrossRepository: false, mergeable: "MERGEABLE" }]));
   writeFileSync(
     join(fx.root, "bin", "gh"),
     `#!/bin/sh
