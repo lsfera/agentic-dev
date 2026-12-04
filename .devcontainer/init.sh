@@ -46,12 +46,30 @@ DEVCONTAINER_NAME="$(derive_container_name "$WORKSPACE_BASENAME")"
 LOCAL_WORKSPACE_FOLDER="$WORKSPACE_ROOT"
 WORKSPACE_FOLDER="/workspaces/${WORKSPACE_BASENAME}"
 
+# Derive AGENTIC_REPO (owner/name) from a github.com origin remote. Any other kind
+# of remote yields nothing: a bare `docker compose up` without it still boots, and
+# the RAG sidecar falls back to the dir name.
+derive_repo_slug() {
+  local url re
+  url="$(git -C "$WORKSPACE_ROOT" remote get-url origin 2>/dev/null)" || return 1
+  url="${url%/}"
+  url="${url%.git}"
+  # git@github.com:o/r, ssh://git@github.com/o/r, https://[user@]github.com/o/r
+  re='^(git@github\.com:|(ssh|https)://([^/@]+@)?github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$'
+  [[ "$url" =~ $re ]] || return 1
+  printf '%s' "${BASH_REMATCH[4]}"
+}
+
 if [ "$DRY_RUN" = 1 ]; then
   # Stable KEY=value output so a run.sh-style test can assert the derivation
   # without touching the real .env (prior art: run-sh.test.ts).
   printf 'DEVCONTAINER_NAME=%s\n' "$DEVCONTAINER_NAME"
   printf 'LOCAL_WORKSPACE_FOLDER=%s\n' "$LOCAL_WORKSPACE_FOLDER"
   printf 'WORKSPACE_FOLDER=%s\n' "$WORKSPACE_FOLDER"
+  # AGENTIC_REPO is printed only when derivable (workspace has an origin remote).
+  if slug="$(derive_repo_slug 2>/dev/null)" && [ -n "$slug" ]; then
+    printf 'AGENTIC_REPO=%s\n' "$slug"
+  fi
   exit 0
 fi
 
@@ -99,3 +117,8 @@ ensure_env DOCKER_SOCK             "/var/run/docker.sock"
 
 set -a; source "$SHARED_ENV"; set +a
 mkdir -p "${CLAUDE_PERSIST_HOST_DIR}"
+
+# Write AGENTIC_REPO only once (ensure_env skips if the key already exists).
+if slug="$(derive_repo_slug 2>/dev/null)" && [ -n "$slug" ]; then
+  ensure_env AGENTIC_REPO "$slug"
+fi

@@ -65,8 +65,63 @@ test("init.sh: workspace paths derive from the folder", async () => {
 });
 
 test("init.sh: --dry-run writes no .env (no side effects)", async () => {
-  // The dry run prints only the three KEY=value lines and exits 0.
+  // Plain folder without a git repo → exactly the three workspace keys.
   const { stdout } = await sh("bash", [INIT, "--dry-run", await folderNamed("probe")]);
   const keys = stdout.trim().split("\n").map((l) => l.split("=")[0]).sort();
   assert.deepEqual(keys, ["DEVCONTAINER_NAME", "LOCAL_WORKSPACE_FOLDER", "WORKSPACE_FOLDER"]);
+});
+
+// ─── AGENTIC_REPO slug derivation ────────────────────────────────────────────
+
+/** Create a temp git repo with an origin remote, resolve via --dry-run. */
+async function resolveWithRemote(remoteUrl: string): Promise<Record<string, string>> {
+  const parent = await mkdtemp(join(tmpdir(), "initsh-repo-"));
+  const dir = join(parent, "my-project");
+  await mkdir(dir);
+  await sh("git", ["-C", dir, "init"]);
+  await sh("git", ["-C", dir, "remote", "add", "origin", remoteUrl]);
+  return resolve(dir);
+}
+
+test("init.sh: derives AGENTIC_REPO from an HTTPS origin URL", async () => {
+  const env = await resolveWithRemote("https://github.com/owner/my-repo.git");
+  assert.equal(env["AGENTIC_REPO"], "owner/my-repo");
+});
+
+test("init.sh: derives AGENTIC_REPO from an SSH origin URL", async () => {
+  const env = await resolveWithRemote("git@github.com:owner/my-repo.git");
+  assert.equal(env["AGENTIC_REPO"], "owner/my-repo");
+});
+
+test("init.sh: --dry-run omits AGENTIC_REPO when workspace has no git remote", async () => {
+  const env = await resolve(await folderNamed("no-git"));
+  assert.equal(env["AGENTIC_REPO"], undefined);
+});
+
+test("init.sh: accepts the other GitHub origin forms", async () => {
+  for (const url of [
+    "ssh://git@github.com/owner/my-repo.git",
+    "https://github.com/owner/my-repo",
+    "https://github.com/owner/my-repo/",
+    "https://github.com/owner/my-repo.git/",
+    "https://user@github.com/owner/my-repo.git",
+  ]) {
+    const env = await resolveWithRemote(url);
+    assert.equal(env["AGENTIC_REPO"], "owner/my-repo", url);
+  }
+});
+
+test("init.sh: omits AGENTIC_REPO for an origin that is not a GitHub repository", async () => {
+  for (const url of [
+    "https://gitlab.com/owner/my-repo.git",
+    "https://notgithub.com/owner/my-repo.git",
+    "https://example.com/github.com/owner/my-repo.git",
+    "git@gitlab.com:owner/my-repo.git",
+    "/srv/git/my-repo.git",
+    "https://github.com/owner",
+    "https://github.com/owner/my-repo/extra",
+  ]) {
+    const env = await resolveWithRemote(url);
+    assert.equal(env["AGENTIC_REPO"], undefined, url);
+  }
 });

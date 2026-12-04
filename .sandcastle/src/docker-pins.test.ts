@@ -86,6 +86,62 @@ test("sandcastle Dockerfiles that install Claude Code pin the version", () => {
   }
 });
 
+test("devcontainer compose file pins the qdrant and rag images by digest", () => {
+  const content = readFile(composeFile);
+  const lines = content.split("\n");
+
+  const qdrantLine = lines.find((l) => l.includes("qdrant/qdrant"));
+  assert.ok(qdrantLine, "qdrant image not found in docker-compose.yml");
+  assert.match(
+    qdrantLine,
+    /@sha256:[a-f0-9]{64}/,
+    `qdrant image missing digest pin: ${qdrantLine!.trim()}`
+  );
+
+  // The rag image is in the default value of ${AGENTIC_RAG_IMAGE:-...}
+  const ragLine = lines.find((l) => l.includes("lsfera/agentic-rag"));
+  assert.ok(ragLine, "agentic-rag image not found in docker-compose.yml");
+  assert.match(
+    ragLine,
+    /@sha256:[a-f0-9]{64}/,
+    `agentic-rag image missing digest pin: ${ragLine!.trim()}`
+  );
+});
+
+test("rag and qdrant services are gated on the rag profile", () => {
+  const content = readFile(composeFile);
+  // Both services must carry profiles: ["rag"] so a plain `docker compose up` skips them.
+  const ragProfileMatches = [...content.matchAll(/profiles:\s*\["rag"\]/g)];
+  assert.ok(
+    ragProfileMatches.length >= 2,
+    `expected at least 2 services with profiles: ["rag"], found ${ragProfileMatches.length}`
+  );
+});
+
+test("no port of the rag or qdrant service is published to the host", () => {
+  const content = readFile(composeFile);
+  // Extract the rag/qdrant block (up to the next top-level service or section).
+  // Simple check: neither image name should appear on the same line as a port mapping.
+  const lines = content.split("\n");
+  let inRagSection = false;
+  for (const line of lines) {
+    if (/^\s+(qdrant|rag):/.test(line)) { inRagSection = true; continue; }
+    if (inRagSection && /^\s+\w+:/.test(line) && !/^\s+(image|profiles|depends_on|environment|volumes|networks|read_only|tmpfs|extra_hosts)/.test(line)) {
+      // Another top-level key inside services; check if it's a new service
+      if (/^  [a-z]/.test(line)) inRagSection = false;
+    }
+    if (inRagSection && /ports:/.test(line)) {
+      assert.fail(`rag/qdrant section must not publish ports, found: ${line.trim()}`);
+    }
+  }
+});
+
+test("agentic-sandbox-net is declared in the compose file for rag profile compatibility", () => {
+  const content = readFile(composeFile);
+  assert.match(content, /agentic-sandbox-net:/, "agentic-sandbox-net network must be declared");
+  assert.match(content, /com\.docker\.network\.driver\.mtu: "1400"/, "MTU must be 1400 (ADR-0013)");
+});
+
 test("devcontainer compose file pins the headroom image by digest", () => {
   const content = readFile(composeFile);
   const lines = content.split("\n");

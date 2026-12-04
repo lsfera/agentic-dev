@@ -57,4 +57,5 @@ Records that were fully absorbed by a successor are removed (history is in git):
 | [0025](0025-per-language-skills-via-onsandboxready.md) | Inject per-language skills via onSandboxReady, not per-language Dockerfiles | Accepted and implemented (`SANDCASTLE_SKILLS_DIR`). |
 | [0033](0033-vendor-upstream-skills-for-inner-sandboxes.md) | Vendor a pinned subset of upstream skills for inner sandboxes | Accepted. Extends ADR-0025. |
 | [0034](0034-ci-gated-review-and-fix-up-rounds.md) | CI-gated review and bounded fix-up rounds | Accepted, opt-in. Changes ADR-0020 when on. |
+| [0035](0035-per-repo-rag-sidecar.md) | Per-repo RAG sidecar | Accepted, opt-in (`--profile rag`). Requires Ollama with `bge-m3` pulled on the host. |
 
