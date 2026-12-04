@@ -138,6 +138,10 @@ export interface RunnerOptions {
   readonly limits?: SandboxLimits;
   /** Values never to be echoed in progress lines on stdout (progress.ts). */
   readonly knownSecrets?: readonly KnownSecret[];
+  /** When true (AGENTIC_RAG=1 and sidecar healthy), register the rag MCP server
+   *  in the sandbox and inject a RAG_HINT into the prompt. Only used for the
+   *  claude tier — the reviewer and local tier are unaffected. */
+  readonly ragActive?: boolean;
 }
 
 /** A command to run inside the sandbox once it is ready (sandcastle's
@@ -282,12 +286,16 @@ export function buildAgentInput(
   };
 }
 
+const RAG_MCP_URL = 'http://rag:8080/mcp';
+const RAG_HINT_TEXT =
+  "Use the `rag` MCP tool `search_code` to locate relevant code and docs before broad grepping.";
+
 function buildTierInput(
   opts: RunnerOptions,
   issue: IssueInput,
   memoryContext?: string,
 ): AgentInput {
-  const promptArgs: PromptArgs = {
+  const basePromptArgs: PromptArgs = {
     ISSUE_NUMBER: String(issue.number),
     ISSUE_TITLE: issue.title,
     ISSUE_BODY: issue.body || "(no body)",
@@ -314,9 +322,21 @@ function buildTierInput(
         },
       ],
       promptFile: join(_dir, "..", "prompts", "prompt-local.md"),
-      promptArgs,
+      promptArgs: basePromptArgs,
     };
   }
+
+  const ragOnSandboxReady: SandboxReadyHook[] = opts.ragActive
+    ? [
+        {
+          // Register the RAG MCP server in the sandbox. A failing registration
+          // must not fail the sandbox — prefix with `true ||` so the hook
+          // always exits 0 even when `claude mcp add` fails.
+          command: `claude mcp add --transport http --scope user rag ${RAG_MCP_URL} || true`,
+        },
+      ]
+    : [];
+
   return {
     // Route the inner sandbox's whole live Claude Code session through the
     // headroom proxy (docker-compose.yml's `headroom` service), not just the
@@ -347,8 +367,12 @@ function buildTierInput(
     sandboxEnv: isCompressionActive()
       ? { ANTHROPIC_BASE_URL: HEADROOM_SANDBOX_URL }
       : undefined,
+    onSandboxReady: ragOnSandboxReady.length > 0 ? ragOnSandboxReady : undefined,
     promptFile: join(_dir, "..", "prompts", "prompt-claude.md"),
-    promptArgs,
+    promptArgs: {
+      ...basePromptArgs,
+      RAG_HINT: opts.ragActive ? RAG_HINT_TEXT : "",
+    },
   };
 }
 

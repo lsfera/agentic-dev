@@ -30,6 +30,10 @@
  *   AGENTIC_CONCURRENCY   max parallel sandboxes (default: 1, serial)
  *   AGENTIC_PIPELINE      =1 (afk only): review after green CI, with fix-up rounds (ADR-0034)
  *   AGENTIC_FIXUP_TIER    agent tier for fix-ups: local (default) or claude
+ *   AGENTIC_RAG           =1 enables the RAG sidecar for claude-tier sandboxes (off by default;
+ *                             gate checked before each sandbox, fails open; docs/contract-rag.md)
+ *   AGENTIC_RAG_BASE_URL  health-check base URL override (default: http://rag:8080; for tests/
+ *                             unusual setups — sandboxes always use http://rag:8080/mcp)
  *   SMEE_URL              smee.io channel URL (enables event-driven mode)
  *   WEBHOOK_SECRET        shared HMAC secret for X-Hub-Signature-256 validation
  *
@@ -71,6 +75,7 @@ import { TokenMintError, createInstallationTokenProvider, gitAuthEnv, parseAppCo
 import { filterMemoryEntries, knownSecretsFromEnv, pushUnlessSecrets, sanitizeReviewOutput } from "./secret-guard.ts";
 import type { KnownSecret } from "./secret-scan.ts";
 import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency } from "./env.ts";
+import { checkRagGate } from "./rag-gate.ts";
 
 // Public, test-facing surface — implementations moved to env.ts / infra.ts / webhook.ts.
 export {
@@ -239,10 +244,22 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     limits,
     knownSecrets,
   };
-  const runner = new SandboxRunner(runnerOptions);
+  // The RAG base URL can be overridden for the orchestrator (tests, unusual setups).
+  // Sandboxes always use http://rag:8080/mcp — only the health check base URL is overridable here.
+  const ragBaseUrl = process.env.AGENTIC_RAG_BASE_URL || undefined;
+
+  /** Evaluate the RAG gate just before a sandbox starts. Fails open. */
+  const evalRagGate = (): Promise<boolean> =>
+    checkRagGate({ repoSlug, ragBaseUrl }).then((r) => {
+      if (process.env.AGENTIC_RAG === '1' && !r.active) {
+        console.log(`[${mode}] RAG gate: ${r.reason} — running without RAG`);
+      }
+      return r.active;
+    });
+
   const pipelineOn = mode === "afk" && process.env.AGENTIC_PIPELINE === "1";
-  const fixupTier = process.env.AGENTIC_FIXUP_TIER === "claude" ? "claude" : "local";
-  const fixupRunner = new SandboxRunner({ ...runnerOptions, tier: fixupTier });
+  const fixupTier: "claude" | "local" = process.env.AGENTIC_FIXUP_TIER === "claude" ? "claude" : "local";
+  const fixupRunnerOptions: import("./sandbox-runner.ts").RunnerOptions = { ...runnerOptions, tier: fixupTier };
 
   const reviewer = new ReviewerAdapter({
     model: process.env.AGENTIC_MODEL,
@@ -390,7 +407,10 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       yield* syncAgentBranchEffect(n, gitGuard.run);
       const issue = yield* issues.get(n);
       const memoryContext = yield* readMemoryContextEffect(issues);
-      const outcome = yield* fixupRunner.runIssue(issue, memoryContext, brief);
+      // Evaluate the RAG gate just before this fix-up sandbox starts (fails open).
+      const ragActive = yield* Effect.promise(evalRagGate);
+      const issueFixupRunner = new SandboxRunner({ ...fixupRunnerOptions, ragActive });
+      const outcome = yield* issueFixupRunner.runIssue(issue, memoryContext, brief);
       if (outcome.commits.length === 0) return { result: "failed", reason: "no commits" } as const;
       const pushed = yield* Effect.tryPromise(() =>
         pushUnlessSecrets({
@@ -532,7 +552,10 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     snapshot: { ready: import("./reduce.ts").Issue[]; allPrs: Pr[] },
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const result = yield* processIssue(n, issues, runner, base, repoRoot, mode, gitGuard, knownSecrets).pipe(
+      // Evaluate the RAG gate just before this sandbox starts (fails open).
+      const ragActive = yield* Effect.promise(evalRagGate);
+      const issueRunner = new SandboxRunner({ ...runnerOptions, ragActive });
+      const result = yield* processIssue(n, issues, issueRunner, base, repoRoot, mode, gitGuard, knownSecrets).pipe(
         Effect.map((pr) =>
           pr === null
             ? ({ openedPr: null, failed: true, note: "sandbox produced no commits", blocked: false } as const)
