@@ -41,6 +41,9 @@ services:
 
 Then `./up.sh .` pulls the pinned outer image rather than building it.
 
+Pushing also needs the author GitHub App: set `GITHUB_APP_ID` and
+`GITHUB_APP_PRIVATE_KEY_PATH` ([setup](../../docs/github-token.md#the-two-github-apps)).
+
 ## Run
 
 ```bash

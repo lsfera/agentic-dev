@@ -36,6 +36,9 @@ docker run --rm --add-host=host.docker.internal:host-gateway curlimages/curl \
   -s http://host.docker.internal:11434/api/tags
 ```
 
+Pushing also needs the author GitHub App: set `GITHUB_APP_ID` and
+`GITHUB_APP_PRIVATE_KEY_PATH` ([setup](../../docs/github-token.md#the-two-github-apps)).
+
 ## Run
 
 ```bash

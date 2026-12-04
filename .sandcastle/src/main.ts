@@ -30,8 +30,9 @@
  *   AGENTIC_CONCURRENCY   max parallel sandboxes (default: 1, serial)
  *   AGENTIC_PIPELINE      =1 (afk only): review after green CI, with fix-up rounds (ADR-0034)
  *   AGENTIC_FIXUP_TIER    agent tier for fix-ups: local (default) or claude
- *   AGENTIC_RAG           =1 enables the RAG sidecar for claude-tier sandboxes (off by default;
- *                             gate checked before each sandbox, fails open; docs/contract-rag.md)
+ *   AGENTIC_RAG           =1 enables the RAG sidecar for implementation and fix-up sandboxes and
+ *                             reindexes it after a merge (off by default; gate checked before
+ *                             each sandbox, fails open; docs/contract-rag.md)
  *   AGENTIC_RAG_BASE_URL  health-check base URL override (default: http://rag:8080; for tests/
  *                             unusual setups — sandboxes always use http://rag:8080/mcp)
  *   SMEE_URL              smee.io channel URL (enables event-driven mode)

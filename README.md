@@ -9,7 +9,10 @@ in a Docker sandbox, and GitHub issues hold the durable state.
 ## TL;DR
 
 Download [`.devcontainer/docker-compose.yml`](.devcontainer/docker-compose.yml) into your
-project (it points at the published image), set your GitHub + Claude credentials, then:
+project (it points at the published image), set your GitHub + Claude credentials, then run the
+commands below. Before `/afk` or `/hitl` can push anything you also need the author
+[GitHub App](docs/github-token.md#the-two-github-apps) installed on your repository.
+
 
 ```bash
 mkdir -p .devcontainer
@@ -145,12 +148,12 @@ End to end, from a clean checkout to merged work:
    - **`/to-issues`** — GitHub issues from the PRD, `ready-for-agent` on unblocked ones.
 
 4. **Implement** — pick one:
-   - **`/afk`** — autonomous: spawns one sub-agent per `ready-for-agent` issue, implements with `/tdd`, commits, closes, and re-labels newly-unblocked dependents. No interruptions.
-   - **`/hitl`** — same, but pauses for your approval between issues.
-5. **Review & merge** the resulting commits/PRs as usual.
+   - **`/afk`** — autonomous: the orchestrator runs one sandbox per `ready-for-agent` issue and opens a PR for each. A PR that passes the AI review is set to auto-merge. No interruptions.
+   - **`/hitl`** — same sandboxes and PRs, but you merge each PR yourself. It does not wait between issues: while PRs are open it goes on to the next ready one.
+5. **Review & merge** the PRs that are waiting for you. An issue closes when its PR merges, and its dependents then become ready.
 6. **Tear down** when finished: `docker compose -f .devcontainer/docker-compose.yml down` (or `./down.sh <folder>`).
 
-Each implementation sub-agent is constrained to: the issue body verbatim, `/exec` for all shell (never host Bash), scope limited to that issue's files, no pushing to main, no extra dependencies, and `/tdd` discipline.
+Each implementing agent works inside its own sandbox: it gets the issue body, is told to touch only that issue's files and add no dependencies of its own, and commits to `agent/issue-<N>`. It never pushes; the orchestrator pushes the branch and opens the PR. Both modes need the author [GitHub App](docs/github-token.md#the-two-github-apps) and refuse to start without it.
 
 ## Slash commands
 
@@ -170,8 +173,8 @@ Each implementation sub-agent is constrained to: the issue body verbatim, `/exec
 | `/grill-me-with-docs` | Interview — ask questions, read provided docs | `docs/grill-output.md` |
 | `/to-prd` | Structure the requirements | `docs/prd.md` |
 | `/to-issues` | Break PRD into vertical slices | GitHub issues (label: `ready-for-agent`) |
-| `/afk` | Autonomous implementation — sub-agent per issue, no interruptions | commits + closed issues |
-| `/hitl` | Reviewed implementation — approve between each issue | commits + closed issues |
+| `/afk` | Autonomous implementation — one sandbox per issue, no interruptions | PRs, auto-merged after the AI review and CI |
+| `/hitl` | Reviewed implementation — you merge each PR | open PRs |
 
 Supporting commands:
 
@@ -193,6 +196,7 @@ Supporting commands:
 | `agent:in-progress` | A sandbox is actively implementing this issue |
 | `agent:in-review` | The AI reviewer is running on the open PR (`/afk` only) |
 | `agent:memory` | The pinned issue backing cross-run agent memory |
+| `ready-for-human` | The orchestrator has handed the issue to you: a push was blocked, a token could not be minted, or the pipeline gave up ([ADR-0034](docs/adr/0034-ci-gated-review-and-fix-up-rounds.md)) |
 
 `agent:in-progress` / `agent:in-review` mirror the orchestrator's in-flight state and are read once at startup to recover work left mid-flight by a crashed run ([ADR-0021](docs/adr/0021-durable-agent-lifecycle-labels.md)); the orchestrator creates them idempotently.
 
@@ -202,7 +206,9 @@ Supporting commands:
 
 - **Review gate** ([ADR-0020](docs/adr/0020-review-gate-before-auto-merge.md)): after the implementing sandbox opens a PR, a reviewer sandbox checks the diff against the issue's acceptance criteria. Only a `pass` verdict proceeds; `changes-requested` parks the PR for a human.
 - **Auto-merge** ([ADR-0020](docs/adr/0020-review-gate-before-auto-merge.md)): on `pass`, GitHub-native auto-merge merges the PR once CI is green. CI must be meaningful and required — at startup `/afk` checks that the base branch requires a status check (branch protection or a ruleset) and warns if not; set `AGENTIC_REQUIRE_BRANCH_PROTECTION=1` to refuse to start instead (`AGENTIC_SKIP_PROTECTION_CHECK=1` disables the check). `/hitl` keeps a human merge gate instead ([ADR-0020](docs/adr/0020-review-gate-before-auto-merge.md)).
-- **Event-driven** ([ADR-0008](docs/adr/0008-event-driven-orchestration-via-smee.md)): a persistent listener reacts to `PR merged` webhooks relayed via smee.io, and periodically re-derives the ready-set from live GitHub state as a backstop. Webhook signatures are advisory by default (the secret channel URL is the trust boundary); set `WEBHOOK_SIGNATURE_STRICT=1` to drop any delivery without a verified HMAC — the backstop poll recovers genuine merges that strict mode drops.
+- **Event-driven** ([ADR-0008](docs/adr/0008-event-driven-orchestration-via-smee.md)): with `SMEE_URL` set, a persistent listener reacts to `PR merged` webhooks relayed via smee.io (`WEBHOOK_SECRET` verifies their signature). The orchestrator also periodically re-derives the ready-set from live GitHub state as a backstop. Webhook signatures are advisory by default (the secret channel URL is the trust boundary); set `WEBHOOK_SIGNATURE_STRICT=1` to drop any delivery without a verified HMAC — the backstop poll recovers genuine merges that strict mode drops.
+- **CI-gated pipeline** ([ADR-0034](docs/adr/0034-ci-gated-review-and-fix-up-rounds.md), opt-in with `AGENTIC_PIPELINE=1`): review only after CI is green, with up to two fix-up runs per PR before the issue is handed to you.
+- **Concurrency**: serial by default; `AGENTIC_CONCURRENCY` (or `--concurrency <n>`) raises it.
 - **Cross-run memory** ([ADR-0022](docs/adr/0022-cross-run-agent-memory.md)): facts learned by earlier runs are stored in a pinned `agent:memory` issue and injected into implementer prompts.
 - **Per-language skills** ([ADR-0025](docs/adr/0025-per-language-skills-via-onsandboxready.md)): toolchain comes from a per-language inner image (`.sandcastle/docker/Dockerfile.dotnet`), and team conventions are injected as Claude skills by pointing `SANDCASTLE_SKILLS_DIR` at a repo-relative directory of `SKILL.md` folders — copied into each inner sandbox's `~/.claude/skills`, no image rebuild (see [`examples/dotnet-project`](examples/dotnet-project/)).
 - **Implementation** is built on Effect 4 ([ADR-0028](docs/adr/0028-effect-4-orchestrator.md)); sources are in `.sandcastle/src/`, with prompts in `.sandcastle/prompts/` and inner-image Dockerfiles in `.sandcastle/docker/` ([ADR-0027](docs/adr/0027-sandcastle-directory-layout.md)).
@@ -215,7 +221,7 @@ Supporting commands:
 | `down.sh` | Tear down sandboxes from this repo, scoped by label (`./down.sh [folder]`). |
 | `code.sh` | Optional: attach VS Code to a running sandbox at its workspace folder. |
 | `.devcontainer/init.sh` | Host `initializeCommand`: derives the per-project `DEVCONTAINER_NAME`, writes `.devcontainer/.env` and pre-creates the persist dir. Optional — the compose fallbacks cover a bare `docker compose up`. `--dry-run` prints the resolved names without side effects. |
-| `.devcontainer/Dockerfile` | Ubuntu 24.04 devcontainer base; bakes in `claude-persist-setup` and the `afk`/`hitl` launchers. When built for publishing (`BAKE_ORCHESTRATOR=1`) it also bakes the orchestrator source + workflow commands (ADR-0016/0017). |
+| `.devcontainer/Dockerfile` | Ubuntu 26.04 devcontainer base; bakes in `claude-persist-setup` and the `afk`/`hitl` launchers. When built for publishing (`BAKE_ORCHESTRATOR=1`) it also bakes the orchestrator source + workflow commands (ADR-0016/0017). |
 | `.devcontainer/docker-compose.yml` | Service `devcontainer` — the sandbox target, `container_name: ${DEVCONTAINER_NAME}`. Mounts workspace (`consistency: cached`), host ssh-agent socket (ADR-0026), Claude persist dir, Docker socket. Every var has a fallback, so it boots standalone without `init.sh`. |
 | `.devcontainer/devcontainer.json` | `claude-code` + `docker-outside-of-docker` features; in-project `initializeCommand` → `init.sh`; `postCreateCommand` → `claude-persist-setup`. |
 | `.devcontainer/cockpit` | Launches Claude Code at the workspace root for [cockpit mode](#cockpit-mode) (ADR-0018). |
@@ -240,14 +246,15 @@ Config, MCP registrations, and memory persist on the host at `~/.devcontainer-cl
 
 ## Inner sandbox images
 
-Each implementation runs in a disposable inner container built from one of two
-images: the default **claude** image (`SANDCASTLE_IMAGE`, default `sandcastle:local`)
-and the **local/Ollama** image (`SANDCASTLE_OPENCODE_IMAGE`, default
-`sandcastle-opencode:local`). You can either pull prebuilt images or build them
-locally.
+Each implementation runs in a disposable inner container. There is one image per tier:
+the default **claude** image (`SANDCASTLE_IMAGE`, default `sandcastle:local`) and the
+**local/Ollama** image (`SANDCASTLE_OPENCODE_IMAGE`, default `sandcastle-opencode:local`).
+For other target languages the claude tier has variants: `Dockerfile.rust` (published as
+`sandbox-rust`) and `Dockerfile.dotnet` (build it yourself). You can either pull prebuilt
+images or build them locally.
 
-**Pull prebuilt (no build step).** CI publishes both images, multi-arch
-(amd64 + arm64), to GHCR (ADR-0014). Point a project at them with env vars — the
+**Pull prebuilt (no build step).** CI publishes `sandbox`, `sandbox-opencode`
+and `sandbox-rust`, multi-arch (amd64 + arm64), to GHCR (ADR-0014). Point a project at them with env vars — the
 orchestrator already honours these overrides, so nothing else changes:
 
 ```bash
@@ -271,7 +278,7 @@ The orchestrator's `GH_TOKEN` (required permissions, `scripts/setup-gh-token.sh`
 verify it): [docs/github-token.md](docs/github-token.md).
 
 > **Package visibility.** The published packages (`sandbox`, `sandbox-opencode`,
-> and `devcontainer`) must be **public** to pull anonymously. If they're private,
+> `sandbox-rust` and `devcontainer`) must be **public** to pull anonymously. If they're private,
 > run `docker login ghcr.io` on the host first (with a token that has
 > `read:packages`), or make them public in the repo's *Packages* settings.
 
@@ -425,7 +432,7 @@ Live-verified (ADR-0023's addendum): `CLAUDE_CODE_OAUTH_TOKEN`'s subscription-OA
 
 ## Code search (RAG sidecar)
 
-An opt-in compose profile starts [`agentic-rag`](https://github.com/lsfera/agentic-rag), a per-repository code index served over MCP, with its Qdrant store. When `AGENTIC_RAG=1` and the sidecar is healthy, each claude-tier sandbox gets the `rag` MCP server registered and a prompt hint to use `search_code` before broad grepping. See [ADR-0035](docs/adr/0035-per-repo-rag-sidecar.md) and the [contract](docs/contract-rag.md).
+An opt-in compose profile starts [`agentic-rag`](https://github.com/lsfera/agentic-rag), a per-repository code index served over MCP, with its Qdrant store. When `AGENTIC_RAG=1` and the sidecar is healthy, each implementation or fix-up sandbox, on either tier, gets the `rag` MCP server registered and a prompt hint to use `search_code` before broad grepping. The reviewer sandbox does not. After a PR merges, the orchestrator refreshes the base branch and asks the sidecar to reindex it. See [ADR-0035](docs/adr/0035-per-repo-rag-sidecar.md) and the [contract](docs/contract-rag.md).
 
 **Prerequisite:** Ollama on the host with the embedding model pulled:
 
@@ -445,7 +452,7 @@ Run the profile for one project per Docker host: every project's sidecar answers
 
 | Env var | Default | Purpose |
 |---------|---------|---------|
-| `AGENTIC_RAG` | `0` (off) | Set to `1` to enable RAG for claude-tier sandboxes. The gate is evaluated before each sandbox: the sidecar must be reachable and healthy (contract version 1). Fails open — unreachable or misconfigured means "run without RAG". |
+| `AGENTIC_RAG` | `0` (off) | Set to `1` to enable RAG. The gate is evaluated before each sandbox: the sidecar must answer `/health` with contract version 1 and an index for this repository. Fails open — otherwise the run goes on without RAG. |
 | `AGENTIC_RAG_BASE_URL` | `http://rag:8080` | Override the health-check base URL for the orchestrator (tests, unusual setups). Sandboxes always use `http://rag:8080/mcp`. |
 | `AGENTIC_REPO` | derived from a github.com `origin` by `.devcontainer/init.sh` | `owner/name`, part of the index name. Without it the sidecar uses the directory name. |
 | `AGENTIC_BASE_BRANCH` | `main` | The sidecar indexes `origin/<branch>`. |
@@ -455,7 +462,7 @@ Run the profile for one project per Docker host: every project's sidecar answers
 
 ## Development and CI
 
-From `.sandcastle/`: `npm test` (all `src/**/*.test.ts`; the Docker integration test is skipped unless `SANDCASTLE_INTEGRATION=1`, run it with `npm run test:integration`) and `npm run typecheck` (also fails on unused locals). From the repo root: `node scripts/check-docs.mjs` verifies markdown links, ADR references and ADR status lines. CI (`.github/workflows/ci.yml`) runs the typecheck and tests, the docs check, shell-script and compose validation plus a secrets check on tracked templates, and builds all three inner Dockerfiles (without pushing).
+From `.sandcastle/`: `npm test` (all `src/**/*.test.ts`; the Docker integration test is skipped unless `SANDCASTLE_INTEGRATION=1`, run it with `npm run test:integration`) and `npm run typecheck` (also fails on unused locals). From the repo root: `node scripts/check-docs.mjs` verifies markdown links, ADR references and ADR status lines. CI (`.github/workflows/ci.yml`) runs the typecheck and tests, the docs check, shell-script and compose validation plus a secrets check on tracked templates, and builds all four inner Dockerfiles (without pushing).
 
 ## Documentation map
 
@@ -465,7 +472,10 @@ From `.sandcastle/`: `npm test` (all `src/**/*.test.ts`; the Docker integration 
 | [docs/adr/](docs/adr/README.md) | Decision records (index with status) |
 | [GLOSSARY.md](GLOSSARY.md) | Glossary / ubiquitous language |
 | [CLAUDE.md](CLAUDE.md) | Operating contract for the agent |
-| [docs/prd.md](docs/prd.md) | Product requirements for this repo |
+| [docs/prd.md](docs/prd.md) | Requirements of the original sandcastle-based orchestrator |
+| [docs/prd-factory-m0-m1.md](docs/prd-factory-m0-m1.md) | Requirements of the software-factory work (harness evaluation and hardening) |
+| [docs/github-token.md](docs/github-token.md) | The orchestrator's token and the two GitHub Apps |
+| [docs/contract-rag.md](docs/contract-rag.md) | Wire contract with the RAG sidecar |
 | [examples/](examples/) | Ready-made configurations |
 
 ## Example configurations

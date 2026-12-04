@@ -48,6 +48,9 @@ dotnet project's own checkout**, not from `agentic-dev`'s.
    # *this* checkout's own origin (owner/name) — see the note above
    ```
 
+Pushing also needs the author GitHub App: set `GITHUB_APP_ID` and
+`GITHUB_APP_PRIVATE_KEY_PATH` ([setup](../../docs/github-token.md#the-two-github-apps)).
+
 ## Run
 
 Launched directly from the target project's checkout, referencing

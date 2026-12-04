@@ -20,16 +20,16 @@ usage are in the [README](../README.md); the agent operating contract is
 - **Self-contained per project**: each project holds its own `.devcontainer/`; the container is named per project (`DEVCONTAINER_NAME`) (ADR-0012).
 - **Path-matched mount**: the workspace is also bind-mounted at its absolute host path and the orchestrator runs from there, so sandcastle worktrees resolve correctly for sibling containers (ADR-0011).
 - **Published image** (`ghcr.io/lsfera/agentic-dev/devcontainer`) bakes the orchestrator, workflow slash commands (upstream skills install as a Claude plugin, ADR-0029); the compose file boots standalone with fallbacks for every variable (ADR-0015, 0016, 0017).
-- **Git auth**: the host ssh-agent socket is mounted for the user's own git operations (ADR-0026); the orchestrator's fetches and pushes authenticate with a short-lived token from an **author GitHub App** installed on this repository — not the user's ssh key (ADR-0031).
+- **Git auth**: the host ssh-agent socket is mounted for the user's own git operations (ADR-0026); the orchestrator's fetches and pushes authenticate with a short-lived token from an **author GitHub App** installed on this repository — not the user's ssh key (ADR-0031). A second, **reviewer** App is set up for posting reviews but not used yet; both Apps can be shared with other listed factory repositories (`docs/github-token.md`).
 - **Claude state** persists on the host in `~/.devcontainer-claude/`.
 
 ## Inner sandboxes
 
 - **Code crosses the boundary via git**, not bind mounts: each sandbox gets its own checkout and commits to `agent/issue-<N>` (ADR-0001). Today the orchestrator pushes and opens the PR; inner push via read-only SSH remains the design target (ADR-0004).
-- **Images**: sandcastle's lean default, published to GHCR (`sandbox`, `sandbox-opencode`) or built locally from `.sandcastle/docker/` (ADR-0002, ADR-0014). Per-language tooling is injected via `onSandboxReady` skills rather than per-language Dockerfiles (ADR-0024, ADR-0025).
+- **Images**: sandcastle's lean default, published to GHCR (`sandbox`, `sandbox-opencode`, `sandbox-rust`) or built locally from `.sandcastle/docker/` (ADR-0002, ADR-0014). Team conventions are injected as skills via `onSandboxReady` (ADR-0024, ADR-0025); a language whose toolchain the default image lacks has its own Dockerfile (Rust, .NET).
 - **Network**: attached to an MTU-corrected network created by the orchestrator (ADR-0013); the DooD socat proxy is bypassed via `resolveDockerHost` (ADR-0019).
 - **Lifecycle**: `createSandbox` + `await using`; labelled sandboxes are swept on startup and shutdown (ADR-0008, ADR-0019).
-- **Auth and concurrency**: Claude subscription OAuth token via `CLAUDE_CODE_OAUTH_TOKEN`; execution is serial because one seat shapes concurrency (ADR-0003).
+- **Auth and concurrency**: Claude subscription OAuth token via `CLAUDE_CODE_OAUTH_TOKEN`; execution is serial by default because one seat shapes concurrency (ADR-0003); `AGENTIC_CONCURRENCY` raises it.
 
 ## Issue → merge pipeline
 
@@ -37,7 +37,7 @@ The orchestrator's `IssueSource.listReady()` merges body-referenced blockers wit
 
 1. `ready-for-agent` issue is claimed → label `agent:in-progress` (ADR-0021).
 2. Sandbox implements with `/tdd`, commits, and a PR is opened → `agent:in-review`.
-3. **`/afk`**: a read-only reviewer sandbox returns `pass` or `changes-requested` (a failure resolves to `changes-requested`). `pass` enables GitHub-native auto-merge, which lands when required CI is green (ADR-0020). **`/hitl`**: no review sandbox; the PR waits for a human merge (ADR-0020).
+3. **`/afk`**: a read-only reviewer sandbox returns `pass` or `changes-requested` (a failure resolves to `changes-requested`). `pass` enables GitHub-native auto-merge, which lands when required CI is green (ADR-0020). **`/hitl`**: no review sandbox; the PR waits for a human merge while the next ready issue is claimed (ADR-0020). With `AGENTIC_PIPELINE=1`, `/afk` instead waits for CI, reviews only a green PR, runs up to two fix-ups and otherwise labels the issue `ready-for-human` (ADR-0034).
 4. A `PR merged` webhook (smee.io relay) unblocks dependents; a periodic re-derivation from live GitHub state is the backstop for missed deliveries. The HMAC signature is advisory because smee re-serialises bodies (ADR-0008).
 5. Failures re-label the issue `ready-for-agent` up to `maxRetries` (default 2); attempts are persisted as hidden marker comments on the issue, so restarts don't reset the budget. Startup reconciles any leftover `agent:*` labels from a crashed run (ADR-0021).
 
@@ -45,6 +45,7 @@ The orchestrator's `IssueSource.listReady()` merges body-referenced blockers wit
 
 ## Optional subsystems
 
+- **Code search**: opt-in RAG sidecar (`agentic-rag` + Qdrant) via a compose profile; with `AGENTIC_RAG=1` sandboxes get its MCP tools and it is reindexed after merges (ADR-0035, `docs/contract-rag.md`).
 - **Cross-run memory**: pinned `agent:memory` issue, category-filtered and injected into prompts (ADR-0022).
 - **Context compression**: opt-in headroom proxy via a compose profile (ADR-0023).
 - **Local tier**: opencode + host Ollama (`afk local [model]`) (README, ADR-0019).
@@ -55,6 +56,6 @@ The orchestrator's `IssueSource.listReady()` merges body-referenced blockers wit
 .devcontainer/   outer image, compose, init.sh, cockpit, afk/hitl launchers
 .sandcastle/     src/ (orchestrator + tests), docker/ (inner images), prompts/, run.sh, config   (ADR-0027)
 .claude/commands slash commands (baked into the published image)
-docs/            this page, prd.md, adr/
+docs/            this page, PRDs, github-token.md, contract-rag.md, adr/
 examples/        copy-pasteable orchestrator configurations
 ```
