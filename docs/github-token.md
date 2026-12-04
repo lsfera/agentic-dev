@@ -67,9 +67,9 @@ Contents write; Administration read) avoids tying the automation to a person —
 
 ## The two GitHub Apps
 
-The factory uses two Apps, both installed on this repository **only** (nothing else the maintainer
-owns is reachable). Creating and installing them is manual; `scripts/setup-gh-token.sh --apps`
-then verifies the result.
+The factory uses two Apps, installed **only** on factory repositories (nothing else the maintainer
+owns is reachable). By default that is this repository alone. Creating and installing them is
+manual; `scripts/setup-gh-token.sh --apps` then verifies the result.
 
 | App | Used for | Repository permissions (exactly) |
 |---|---|---|
@@ -104,16 +104,36 @@ scripts/setup-gh-token.sh --apps
 ```
 
 It signs in as each App with its key and exits 0 only if **both** are installed on this repository
-with exactly the permissions above, on "Only select repositories" and on no other repository.
+with exactly the permissions above, on "Only select repositories" and on no repository other than
+this one and those listed in `GITHUB_APPS_SHARED_REPOS`.
 Otherwise it exits non-zero and names each problem, for example `unexpected permission workflows`,
 `also installed on: owner/other`, `the App is not installed on owner/repo`, or
 `GITHUB_REVIEWER_APP_ID not set`. It reads, and mints one installation token per App; it changes
 nothing on GitHub, and prints no key or token.
 
+### Sharing the Apps with another factory repository
+
+One pair of Apps can serve several repositories:
+
+1. In each App's settings: **Install App** → **Configure** → add the repository (keep **Only select repositories**).
+2. In every checkout that runs the orchestrator, `.sandcastle/orchestrator.env` needs the App ids and
+   key paths, and lists the *other* repositories:
+
+   ```sh
+   GITHUB_APPS_SHARED_REPOS=owner/second-repo   # comma-separated, no wildcards
+   ```
+
+3. Give that checkout's `GH_TOKEN` access to its repository, and run `scripts/setup-gh-token.sh --apps` there.
+
+The token the orchestrator mints is still limited to the repository it is working on, and lasts one
+hour. The private key is not: whoever holds it can mint a token for **any** repository the App is
+installed on. Sharing trades that isolation for not running a second pair of Apps.
+
 ## Pushes: the author GitHub App
 
-The orchestrator fetches and pushes with a short-lived token from a GitHub App installed on this
-one repository, so a run can't reach your other repositories and can't push workflow files. It
+The orchestrator fetches and pushes with a short-lived token from a GitHub App, limited to the
+repository it works on, so a run's token can't reach other repositories and can't push workflow
+files. It
 **refuses to start without it** (no ssh or `GH_TOKEN` fallback for pushes).
 
 Create the author App as described above, then set, in

@@ -107,3 +107,11 @@ installation token from an **author GitHub App** installed on this one repositor
     else could push either.
 - `gh` calls (issues, PRs, labels) still use `GH_TOKEN`; moving them to the App token is
   separate.
+
+## Addendum (2026-12-04): Apps shared between factory repositories
+
+The maintainer may install the same two Apps on several factory repositories instead of one pair
+per repository. The orchestrator's token request is unchanged: it names the single repository being
+worked on. What widens is the private key, which can mint a token for any repository the App is
+installed on. `--apps` accepts only repositories listed literally in `GITHUB_APPS_SHARED_REPOS`,
+and still rejects an all-repositories install.

@@ -97,8 +97,8 @@ As the maintainer (sole operator of the factory):
 - [ ] AC-18 (US-9): `docs/github-token.md` describes how to create and install both Apps (author:
       issues, PRs, contents, and no workflows; reviewer: PR reviews only) on `agentic-dev`.
 - [ ] AC-19 (US-9): `scripts/setup-gh-token.sh` exits 0 when both Apps are installed on
-      `agentic-dev` with exactly the documented permissions, and non-zero with a message naming the
-      problem otherwise.
+      `agentic-dev` (and otherwise only on repositories allowed by TR-6) with exactly the documented
+      permissions, and non-zero with a message naming the problem otherwise.
 - [ ] AC-20 (US-10): Every `.sandcastle/docker/Dockerfile*` installs a specific Claude Code version.
       headroom and every base image are referenced by digest. A repo-wide search finds no
       `:latest` or unpinned base tag in these files or the compose files.
@@ -124,7 +124,9 @@ As the maintainer (sole operator of the factory):
   or `.sandcastle/.env`, never in the repo, images, logs or prompts.
 - TR-5: The orchestrator has no code path that uses the ssh-agent, and no fallback from App tokens
   to `GH_TOKEN` or ssh. The maintainer's own interactive pushes are unaffected.
-- TR-6: Both Apps are installed on `agentic-dev` only.
+- TR-6: Both Apps are installed only on factory repositories: `agentic-dev`, plus any the maintainer
+  lists in `GITHUB_APPS_SHARED_REPOS`. Every token the orchestrator mints is limited to the one
+  repository it works on. (Changed 2026-12-04; until then: `agentic-dev` only.)
 - TR-7: M0 inner sandboxes use the existing Node and .NET images. No new language images.
 - TR-8: Environment: macOS M4 Max host; Ollama runs on the host via `host.docker.internal` with
   `OLLAMA_NUM_PARALLEL=1`; GitHub is the tracker and git host.
