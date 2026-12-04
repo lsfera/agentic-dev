@@ -81,6 +81,8 @@ resolved `AGENTIC_*` env without launching.
 - `AGENTIC_PUSH_URL` — authoritative push/fetch URL for the orchestrator (default: `remote.origin.url` read at startup, which must match `AGENTIC_REPO` when set; ADR-0031)
 - `AGENTIC_BASE_BRANCH` — PR base (default: `main`)
 - `AGENTIC_MODEL` — claudeCode model (default: `claude-sonnet-4-6`)
+- `AGENTIC_PIPELINE` — `1` to review only after green CI, with up to two fix-up runs per PR before handing over with `ready-for-human` (afk only; off by default; ADR-0034)
+- `AGENTIC_FIXUP_TIER` — agent tier for fix-up runs: `local` (default) or `claude`
 - `SANDCASTLE_IMAGE` — inner image for the claude tier (default: `sandcastle:local`)
 - `AGENTIC_TIER` — agent tier: `claude` (default) or `local` (Ollama via opencode)
 - `AGENTIC_LOCAL_MODEL` — opencode model for the local tier (default: `ollama/qwen3-coder:30b`)

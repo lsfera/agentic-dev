@@ -32,6 +32,11 @@ The ssh-agent is no longer used by the orchestrator (ADR-0031).
 scope of your login across all your repositories, and `gho_` tokens do not expire — avoid it
 for unattended runs.
 
+With `AGENTIC_PIPELINE=1` (ADR-0034) the token must also read a PR's check results and
+Actions job logs. A classic token's `repo` scope covers this. For a fine-grained PAT add
+Actions and Commit statuses: read; that combination has not been verified yet. If checks
+cannot be read, the orchestrator logs it and leaves the PR alone.
+
 ## Create it
 
 ```sh

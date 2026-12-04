@@ -272,3 +272,55 @@ test("main loop: a token failure after startup parks the issue (no retry used) a
     rmSync(fx.root, { recursive: true, force: true });
   }
 });
+
+test("main loop with AGENTIC_PIPELINE=1: a marked PR with red CI and no rounds left is handed to a human", async () => {
+  const fx = fixture("[]");
+  const pr = {
+    number: 40, headRefOid: "abc1234def", isCrossRepository: false, mergeable: "MERGEABLE", state: "OPEN",
+    statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE" }],
+    comments: ["<!-- agentic:pipeline -->", "<!-- agentic:fixup-round -->", "<!-- agentic:fixup-round -->"]
+      .map((body) => ({ body, viewerDidAuthor: true })),
+  };
+  writeFileSync(join(fx.root, "pr.json"), JSON.stringify(pr));
+  writeFileSync(join(fx.root, "open.json"), JSON.stringify([{ number: 40, headRefName: "agent/issue-7", mergeable: "MERGEABLE" }]));
+  writeFileSync(
+    join(fx.root, "bin", "gh"),
+    `#!/bin/sh
+echo "gh $*" >> "${fx.calls}"
+case "$*" in
+  *"pr list --state open"*) cat "${join(fx.root, "open.json")}" ;;
+  *"pr view agent/issue-7"*) cat "${join(fx.root, "pr.json")}" ;;
+  *"issue list"*|*"pr list"*|*"dependencies/blocked_by"*) echo '[]' ;;
+  *"issue view"*) echo '{"number":7,"title":"t","body":"b","labels":[]}' ;;
+  *) echo ok ;;
+esac
+`,
+  );
+  try {
+    const out = await new Promise<string>((resolve, reject) => {
+      const child = spawn(TSX, [MAIN], { cwd: fx.work, env: { ...fx.env, AGENTIC_PIPELINE: "1", AGENTIC_RECONCILE_INTERVAL_MS: "200" } });
+      let text = "";
+      const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`timed out:\n${text}`)); }, 45_000);
+      let killing = false;
+      const onData = (d: Buffer) => {
+        text += d;
+        if (!killing && /parked for a human/.test(text)) {
+          killing = true;
+          // Give the step time to write its marker.
+          setTimeout(() => child.kill("SIGTERM"), 1_500);
+        }
+      };
+      child.stdout.on("data", onData);
+      child.stderr.on("data", onData);
+      child.on("close", () => { clearTimeout(timer); resolve(text); });
+    });
+    assert.match(out, /pipeline on/);
+    assert.match(out, /#7 CI failure on abc1234/);
+    const calls = readFileSync(fx.calls, "utf8");
+    assert.match(calls, /gh issue edit 7 --add-label ready-for-human/);
+    assert.match(calls, /gh pr comment 40 --body <!-- agentic:pipeline-handled abc1234def -->/);
+    assert.equal((calls.match(/--add-label ready-for-human/g) ?? []).length, 1, "handled once");
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});

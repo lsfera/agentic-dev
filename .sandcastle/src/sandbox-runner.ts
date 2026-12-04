@@ -247,8 +247,17 @@ export function buildAgentInput(
   opts: RunnerOptions,
   issue: IssueInput,
   memoryContext?: string,
+  fixupBrief?: string,
 ): AgentInput {
-  const base = buildTierInput(opts, issue, memoryContext);
+  const tierInput = buildTierInput(opts, issue, memoryContext);
+  // A fix-up continues the PR branch with its own prompt.
+  const base = fixupBrief === undefined
+    ? tierInput
+    : {
+        ...tierInput,
+        promptFile: join(_dir, "..", "prompts", `fixup-${opts.tier === "local" ? "local" : "claude"}.md`),
+        promptArgs: { ...tierInput.promptArgs, FIXUP_BRIEF: fixupBrief },
+      };
   const userInstalls = opts.skillsDir ? parseSkillsDirs(opts.skillsDir).map(skillsInstall) : [];
   const allCopies = [...(base.copyToWorktree ?? []), ...userInstalls.map((i) => i.copy)];
   // Upstream skills mount: a copy inside the project, which the host Docker
@@ -351,10 +360,11 @@ export class SandboxRunner {
    * resource (ADR-0019): `close()` fires on success, failure and interruption
    * alike, so the worktree/container never leaks.
    */
-  runIssue(issue: IssueInput, memoryContext?: string): Effect.Effect<SandboxOutcome, SandboxError> {
+  runIssue(issue: IssueInput, memoryContext?: string, fixupBrief?: string): Effect.Effect<SandboxOutcome, SandboxError> {
     const opts = this.opts;
     const branch = `agent/issue-${issue.number}`;
-    const agentInput = buildAgentInput(opts, issue, memoryContext);
+    const agentInput = buildAgentInput(opts, issue, memoryContext, fixupBrief);
+    const activity = fixupBrief === undefined ? "implement" : "fixup";
 
     const acquire = Effect.tryPromise({
       try: async () => {
@@ -380,7 +390,7 @@ export class SandboxRunner {
       Effect.gen(function* () {
         // Acquired first, so a slow sandbox boot is reported as still running too.
         const progress = yield* Effect.acquireRelease(
-          Effect.sync(() => progressReporter({ label: `#${issue.number} implement`, known: opts.knownSecrets })),
+          Effect.sync(() => progressReporter({ label: `#${issue.number} ${activity}`, known: opts.knownSecrets })),
           (p) => Effect.sync(p.stop),
         );
         const sandbox = yield* sandboxResource;

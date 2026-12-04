@@ -10,6 +10,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { Effect } from "effect";
 import { GhError } from "./errors.ts";
+import type { CheckEntry, PrSnapshot } from "./pipeline.ts";
 import { READY_LABEL, type Issue, type Pr, type CiStatus, type ReviewOutput } from "./reduce.ts";
 
 const exec = promisify(execFile);
@@ -214,9 +215,44 @@ export class IssueSource {
     );
   }
 
-  /** Enable GitHub-native auto-merge on the PR for the given issue. */
-  enableAutoMerge(issueId: number): Effect.Effect<void, GhError> {
-    return this.gh("enableAutoMerge", ["pr", "merge", `agent/issue-${issueId}`, "--auto", "--squash"]).pipe(Effect.asVoid);
+  /** Enable GitHub-native auto-merge on the PR for the given issue. With
+   *  `headSha`, GitHub refuses if the PR head is no longer that commit. */
+  enableAutoMerge(issueId: number, headSha?: string): Effect.Effect<void, GhError> {
+    return this.gh("enableAutoMerge", [
+      "pr", "merge", `agent/issue-${issueId}`, "--auto", "--squash",
+      ...(headSha ? ["--match-head-commit", headSha] : []),
+    ]).pipe(Effect.asVoid);
+  }
+
+  /** What the pipeline needs to know about the PR of `agent/issue-N`. */
+  prSnapshot(issueId: number): Effect.Effect<PrSnapshot, GhError> {
+    return Effect.all([
+      this.ghJson<RawPr>("prSnapshot", [
+        "pr", "view", `agent/issue-${issueId}`,
+        "--json", "number,headRefOid,isCrossRepository,mergeable,state,statusCheckRollup,comments",
+      ]),
+      this.get(issueId),
+    ]).pipe(
+      Effect.map(([pr, issue]) => ({
+        number: pr.number,
+        headSha: pr.headRefOid,
+        open: pr.state === "OPEN",
+        crossRepo: pr.isCrossRepository,
+        conflicting: pr.mergeable === "CONFLICTING",
+        checks: (pr.statusCheckRollup ?? []).map(toCheckEntry),
+        ownComments: pr.comments.filter((c) => c.viewerDidAuthor).map((c) => c.body),
+        issueLabels: issue.labels.map((l) => l.name),
+      })),
+    );
+  }
+
+  prComment(prNumber: number, body: string): Effect.Effect<void, GhError> {
+    return this.gh("prComment", ["pr", "comment", String(prNumber), "--body", body]).pipe(Effect.asVoid);
+  }
+
+  /** The failed steps' log of one GitHub Actions job. */
+  failedJobLog(jobId: string): Effect.Effect<string, GhError> {
+    return this.gh("failedJobLog", ["run", "view", "--job", jobId, "--log-failed"]).pipe(Effect.map((r) => r.stdout));
   }
 
   get(n: number): Effect.Effect<GhIssue, GhError> {
@@ -390,6 +426,33 @@ export class IssueSource {
       "--body", opts.body,
     ]).pipe(Effect.map((r) => r.stdout.trim()));
   }
+}
+
+interface RawCheck {
+  name?: string;
+  status?: string;
+  conclusion?: string;
+  detailsUrl?: string;
+  /** Commit statuses use these instead. */
+  context?: string;
+  state?: string;
+  targetUrl?: string;
+}
+
+interface RawPr {
+  number: number;
+  headRefOid: string;
+  isCrossRepository: boolean;
+  mergeable: string;
+  state: string;
+  statusCheckRollup: RawCheck[] | null;
+  comments: { body: string; viewerDidAuthor: boolean }[];
+}
+
+function toCheckEntry(c: RawCheck): CheckEntry {
+  return c.context !== undefined
+    ? { name: c.context, state: c.state, url: c.targetUrl }
+    : { name: c.name ?? "(unnamed check)", status: c.status, conclusion: c.conclusion, url: c.detailsUrl };
 }
 
 interface RawIssue {

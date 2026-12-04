@@ -62,23 +62,12 @@ function parseWorktreePath(output: string, branch: string): string | null {
   return null;
 }
 
-/**
- * Delete the stale local and remote `agent/issue-N` branch before starting a
- * new sandbox. Best-effort — both deletions silently succeed if the branch is
- * absent. Accepts an injectable gitRun for unit testing (#23).
- *
- * Before deleting the branch, any worktree checked out on it is removed (#230):
- * git refuses `branch -D` when a worktree has the branch in use. The removal
- * uses `--force` so uncommitted and untracked files are discarded. A failure
- * to remove the worktree is logged (not silently ignored) and the branch
- * deletion is still attempted. Worktrees of other issues are never touched.
- */
-export const resetAgentBranchEffect = (issueId: number, gitRun: GitRun): Effect.Effect<void> => {
-  const branch = `agent/issue-${issueId}`;
-
+/** Remove any worktree checked out on `branch`, so the branch can be deleted or
+ *  moved (#230). `--force` discards uncommitted files. Failures are logged. */
+const removeWorktreeOfEffect = (branch: string, gitRun: GitRun): Effect.Effect<void> => {
   // Detect and remove any worktree checked out on this branch before attempting
   // to delete the branch. Any failure is logged and the cleanup continues.
-  const removeStaleWorktree = Effect.tryPromise({
+  return Effect.tryPromise({
     try: () => gitRun(["worktree", "list", "--porcelain"]) as Promise<{ stdout?: unknown }>,
     catch: (e) => e,
   }).pipe(
@@ -93,11 +82,44 @@ export const resetAgentBranchEffect = (issueId: number, gitRun: GitRun): Effect.
     }),
     orLog(`[worktree-reset] could not list worktrees (skipping worktree cleanup for ${branch}):`),
   );
+};
+
+/**
+ * Delete the stale local and remote `agent/issue-N` branch before starting a
+ * new sandbox. Best-effort — both deletions silently succeed if the branch is
+ * absent. Accepts an injectable gitRun for unit testing (#23).
+ *
+ * Before deleting the branch, any worktree checked out on it is removed (#230):
+ * git refuses `branch -D` when a worktree has the branch in use. The removal
+ * uses `--force` so uncommitted and untracked files are discarded. A failure
+ * to remove the worktree is logged (not silently ignored) and the branch
+ * deletion is still attempted. Worktrees of other issues are never touched.
+ */
+export const resetAgentBranchEffect = (issueId: number, gitRun: GitRun): Effect.Effect<void> => {
+  const branch = `agent/issue-${issueId}`;
+
+  const removeStaleWorktree = removeWorktreeOfEffect(branch, gitRun);
 
   const git = (args: string[]) => Effect.tryPromise(() => gitRun(args)).pipe(Effect.ignore);
   return removeStaleWorktree.pipe(
     Effect.andThen(git(["branch", "-D", branch])),
     Effect.andThen(git(["push", "origin", "--delete", branch])),
+  );
+};
+
+/**
+ * Point the local `agent/issue-N` branch at the remote one and return its head,
+ * so a review or fix-up of an open PR sees what GitHub has: after a restart, a
+ * fresh clone or someone else's push. Unlike resetAgentBranch, nothing remote
+ * is deleted. Fails if the branch cannot be fetched.
+ */
+export const syncAgentBranchEffect = (issueId: number, gitRun: GitRun): Effect.Effect<string, unknown> => {
+  const branch = `agent/issue-${issueId}`;
+  const git = (args: string[]) => Effect.tryPromise({ try: () => gitRun(args), catch: (e) => e });
+  return removeWorktreeOfEffect(branch, gitRun).pipe(
+    Effect.andThen(git(["fetch", "origin", `+refs/heads/${branch}:refs/heads/${branch}`])),
+    Effect.andThen(git(["rev-parse", `refs/heads/${branch}`])),
+    Effect.map((r) => String((r as { stdout?: unknown } | undefined)?.stdout ?? "").trim()),
   );
 };
 
