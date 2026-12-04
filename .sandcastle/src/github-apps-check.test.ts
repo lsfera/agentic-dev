@@ -84,3 +84,41 @@ test("checkApps: reviewer uses its own env vars; results never contain a key or 
   const text = JSON.stringify(results);
   assert.ok(!text.includes("PRIVATE KEY") && !text.includes("ghs_x"));
 });
+
+// ─── Apps shared between factory repositories (TR-6) ───────────────────────
+
+const selected = { permissions: EXPECTED_PERMISSIONS.reviewer, repository_selection: "selected" };
+
+test("assessInstallation: a listed factory repository is allowed, any other is still rejected", () => {
+  assert.deepEqual(assessInstallation("reviewer", selected, [REPO, "o/second"], REPO, ["o/second"]), []);
+  assert.deepEqual(assessInstallation("reviewer", selected, [REPO, "O/Second"], REPO, ["o/second"]), [], "names are case-insensitive");
+  const problems = assessInstallation("reviewer", selected, [REPO, "o/second", "o/other"], REPO, ["o/second"]).join("\n");
+  assert.match(problems, /also installed on: o\/other/);
+  assert.doesNotMatch(problems, /also installed on:[^(]*o\/second/);
+});
+
+test("assessInstallation: sharing never excuses an all-repositories install or a missing target", () => {
+  const all = { ...selected, repository_selection: "all" };
+  assert.match(assessInstallation("reviewer", all, [REPO, "o/second"], REPO, ["o/second"]).join("\n"), /Only select repositories/);
+  assert.match(assessInstallation("reviewer", selected, ["o/second"], REPO, ["o/second"]).join("\n"), /not installed on o\/r/);
+});
+
+test("checkApp reads the shared list from GITHUB_APPS_SHARED_REPOS", async () => {
+  const gh = () => fakeGitHub({ permissions: EXPECTED_PERMISSIONS.author, repos: [REPO, "o/second", "o/third"] }).f;
+  const run = (shared: string | undefined) =>
+    checkApp({ role: "author", repo: REPO, env: { ...env, GITHUB_APPS_SHARED_REPOS: shared }, readFile: read, fetch: gh() });
+  assert.deepEqual((await run(" o/second, o/third ")).problems, []);
+  assert.match((await run("o/second")).problems.join(), /also installed on: o\/third/);
+  assert.match((await run(undefined)).problems.join(), /also installed on: o\/second, o\/third/);
+});
+
+test("checkApp: a wildcard or malformed shared entry is a problem, not a pattern", async () => {
+  for (const bad of ["*", "o/*", "second", "o/second;o/third"]) {
+    const r = await checkApp({
+      role: "author", repo: REPO, env: { ...env, GITHUB_APPS_SHARED_REPOS: bad }, readFile: read,
+      fetch: fakeGitHub({ permissions: EXPECTED_PERMISSIONS.author, repos: [REPO, "o/second"] }).f,
+    });
+    assert.match(r.problems.join("\n"), /GITHUB_APPS_SHARED_REPOS: not an owner\/name/, bad);
+    assert.match(r.problems.join("\n"), /also installed on: o\/second/, bad);
+  }
+});

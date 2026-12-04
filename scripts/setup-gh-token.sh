@@ -108,7 +108,8 @@ summary() {
 
 case "$MODE" in
   apps)
-    # Both Apps must exist, be installed on $REPO only, and hold exactly the documented
+    # Both Apps must exist, be installed on $REPO (and only otherwise on the factory
+    # repositories in GITHUB_APPS_SHARED_REPOS), and hold exactly the documented
     # permissions (docs/github-token.md). Ids and key paths come from the env file; nothing is printed.
     command -v node >/dev/null || { echo "node is required" >&2; exit 1; }
     [ -f "$ENV_FILE" ] || { echo "  ✘ $ENV_FILE not found (copy .sandcastle/orchestrator.env.example)" >&2; exit 1; }

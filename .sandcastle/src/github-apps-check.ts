@@ -4,7 +4,8 @@
  *   author    Contents, Pull requests, Issues: write; Metadata: read. No `workflows`.
  *   reviewer  Pull requests: write; Metadata: read. Nothing else.
  *
- * Each must be installed on this one repository and on no other (TR-6). The check authenticates
+ * Each must be installed on this repository and otherwise only on the factory repositories listed
+ * in GITHUB_APPS_SHARED_REPOS (TR-6). The check authenticates
  * as each App with its private key (the same JWT the orchestrator uses), reads the installation
  * on the repo, compares its permissions to the documented set exactly, then lists the
  * repositories an unscoped installation token can reach. It never prints a key or a token.
@@ -24,12 +25,23 @@ export const ENV_NAMES: Record<Role, { id: string; key: string }> = {
   reviewer: { id: "GITHUB_REVIEWER_APP_ID", key: "GITHUB_REVIEWER_APP_PRIVATE_KEY_PATH" },
 };
 
+/** Env var: comma-separated owner/name of other factory repositories the Apps may be installed on. */
+export const SHARED_REPOS_ENV = "GITHUB_APPS_SHARED_REPOS";
+
+/** Pure: the listed repositories. Anything but a literal owner/name is rejected: no wildcards. */
+export function parseSharedRepos(raw: string | undefined): { repos: string[]; invalid: string[] } {
+  const entries = (raw ?? "").split(",").map((e) => e.trim()).filter(Boolean);
+  const literal = (e: string) => /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(e);
+  return { repos: entries.filter(literal), invalid: entries.filter((e) => !literal(e)) };
+}
+
 /** Problems with an installation's permissions, repo selection and reachable repos. Empty = fine. */
 export function assessInstallation(
   role: Role,
   installation: { permissions?: Record<string, string>; repository_selection?: string },
   repos: readonly string[],
   repo: string,
+  shared: readonly string[] = [],
 ): string[] {
   const problems: string[] = [];
   const want = EXPECTED_PERMISSIONS[role];
@@ -44,8 +56,11 @@ export function assessInstallation(
   if (installation.repository_selection !== "selected") {
     problems.push(`installed on ${installation.repository_selection ?? "unknown"} repositories; choose "Only select repositories"`);
   }
-  const others = repos.filter((r) => r !== repo);
-  if (others.length > 0) problems.push(`also installed on: ${others.join(", ")} (must be ${repo} only)`);
+  const allowed = new Set([repo, ...shared].map((r) => r.toLowerCase()));
+  const others = repos.filter((r) => !allowed.has(r.toLowerCase()));
+  if (others.length > 0) {
+    problems.push(`also installed on: ${others.join(", ")} (allowed: ${repo} and the repositories in ${SHARED_REPOS_ENV})`);
+  }
   if (!repos.includes(repo)) problems.push(`not installed on ${repo}`);
   return problems;
 }
@@ -117,12 +132,15 @@ export async function checkApp(opts: {
   if (!list.ok || !list.body) return fail(`could not list the installation's repositories (HTTP ${list.status})`);
   const repos = ((list.body.repositories as { full_name: string }[]) ?? []).map((r) => r.full_name);
 
+  const shared = parseSharedRepos(env[SHARED_REPOS_ENV]);
   return fail(
+    ...shared.invalid.map((e) => `${SHARED_REPOS_ENV}: not an owner/name: ${e}`),
     ...assessInstallation(
       role,
       { permissions: inst.body.permissions as Record<string, string>, repository_selection: inst.body.repository_selection as string },
       repos,
       repo,
+      shared.repos,
     ),
   );
 }
