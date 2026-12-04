@@ -22,6 +22,8 @@ curl -fsSL -o .devcontainer/docker-compose.yml \
 #       https://raw.githubusercontent.com/lsfera/agentic-dev/main/.devcontainer/docker-compose.yml
 
 docker compose -f .devcontainer/docker-compose.yml up -d   # standalone — no .env, no init.sh
+#  optional code search (RAG): needs Ollama with bge-m3, and AGENTIC_RAG=1 in .sandcastle/orchestrator.env
+# AGENTIC_REPO=owner/name docker compose -f .devcontainer/docker-compose.yml --profile rag up -d qdrant rag
 #  …drive the workflow with Claude (cockpit, no host setup):
 docker compose -f .devcontainer/docker-compose.yml exec -it devcontainer cockpit
 #  then: /setup-matt-pocock-skills → /grill-with-docs → /to-spec → /to-tickets → /afk | /hitl …
@@ -52,7 +54,10 @@ flowchart LR
         sb["Agentic sandboxes<br/>one per issue"]
     end
     gh[("GitHub issues and PRs<br/>the durable state")]
+    rag["RAG sidecar (opt-in)<br/>--profile rag + AGENTIC_RAG=1"]
 
+    sb -.->|"code search over MCP"| rag
+    dev -.->|"health check, reindex"| rag
     you -->|"host-driven: /exec via docker MCP"| dev
     you -->|"cockpit: Claude Code inside the container"| dev
     you -->|"define work as issues"| gh
@@ -450,6 +455,10 @@ ollama pull bge-m3
 ```bash
 docker compose -f .devcontainer/docker-compose.yml --profile rag up -d qdrant rag
 ```
+
+**Turn it on** for the orchestrator with `AGENTIC_RAG=1` in `.sandcastle/orchestrator.env`. Both switches are needed: the compose profile runs the sidecar, `AGENTIC_RAG` makes runs use it.
+
+**Without `init.sh`** (a bare `docker compose up`), also set `AGENTIC_REPO=owner/name` for the start command. Otherwise the sidecar names its index after the mount directory, which doesn't match the repository, and runs go on without RAG.
 
 No port is published to the host. From a container on `agentic-sandbox-net`, `curl -s http://rag:8080/health` reports `status: ok` and an `indexed_sha` once the first index is built, and `degraded` with a `detail` while Ollama or Qdrant cannot be reached.
 

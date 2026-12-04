@@ -30,8 +30,13 @@ flowchart TB
             impl["Implement or fix-up<br/>claude or local tier"]
             rev["Reviewer<br/>no GitHub credentials"]
         end
-        ollama["Ollama<br/>(local tier)"]
+        ollama["Ollama<br/>(local tier, embeddings)"]
+        rag["RAG sidecar + qdrant (opt-in)<br/>--profile rag + AGENTIC_RAG=1"]
     end
+
+    impl -.->|"code search over MCP"| rag
+    orch -.->|"health check, reindex"| rag
+    rag -.->|"embeddings"| ollama
 
     orch -->|"gh: issues and PRs (GH_TOKEN)"| gh
     orch -->|"fetch and push (author App token)"| gh
