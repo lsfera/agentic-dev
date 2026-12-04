@@ -44,6 +44,28 @@ export function assessRag(response: unknown, repoSlug: string): RagGateResult {
 
 export const DEFAULT_RAG_BASE_URL = 'http://rag:8080';
 const RAG_HEALTH_TIMEOUT_MS = 3000;
+export const RAG_REINDEX_TIMEOUT_MS = 5000;
+
+/** Send POST /reindex to the RAG sidecar. Best-effort: 202 and 409 both count
+ *  as success (409 means a job is already running — the index will be refreshed).
+ *  Any other response, timeout, or unreachable sidecar returns an error message. */
+export async function reindexRag(opts: {
+  readonly ragBaseUrl?: string;
+}): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
+  const baseUrl = opts.ragBaseUrl ?? DEFAULT_RAG_BASE_URL;
+  try {
+    const response = await fetch(`${baseUrl}/reindex`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(RAG_REINDEX_TIMEOUT_MS),
+    });
+    if (response.status === 202 || response.status === 409) {
+      return { ok: true };
+    }
+    return { ok: false, reason: `reindex returned HTTP ${response.status}` };
+  } catch (err) {
+    return { ok: false, reason: `reindex request failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
 
 /** Check the RAG gate: AGENTIC_RAG=1, reachable sidecar, correct contract version and collection.
  * Reads AGENTIC_RAG at call time (not at module load) so tests can set it after import. */

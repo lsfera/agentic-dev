@@ -75,7 +75,7 @@ import { TokenMintError, createInstallationTokenProvider, gitAuthEnv, parseAppCo
 import { filterMemoryEntries, knownSecretsFromEnv, pushUnlessSecrets, sanitizeReviewOutput } from "./secret-guard.ts";
 import type { KnownSecret } from "./secret-scan.ts";
 import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency } from "./env.ts";
-import { checkRagGate } from "./rag-gate.ts";
+import { checkRagGate, reindexRag } from "./rag-gate.ts";
 
 // Public, test-facing surface — implementations moved to env.ts / infra.ts / webhook.ts.
 export {
@@ -300,7 +300,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     return fiber;
   };
 
-  const policy: Policy = { concurrency: parseConcurrency(), mode, pipeline: pipelineOn };
+  const policy: Policy = { concurrency: parseConcurrency(), mode, pipeline: pipelineOn, rag: process.env.AGENTIC_RAG === '1' };
   if (pipelineOn) console.log(`[${mode}] pipeline on: review after green CI, fix-ups on the ${fixupTier} tier`);
 
   /** gh call with the standard transient-failure backoff. */
@@ -327,6 +327,20 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
         if (action.type === "Relabel") {
           console.log(`[${mode}] #${pr.issue} merged → relabelling #${action.issueId} as ${action.label}`);
           yield* addLabel(action.issueId, action.label);
+        }
+        if (action.type === "Reindex") {
+          console.log(`[${mode}] #${pr.issue} merged — refreshing base and reindexing RAG sidecar`);
+          // Bring origin/<base> up to date first so the sidecar indexes the new tip.
+          yield* refreshBaseEffect(base, gitGuard.run).pipe(
+            Effect.tapError((err) =>
+              Effect.sync(() => console.warn(`[${mode}] refreshBase before RAG reindex failed:`, causeOf(err))),
+            ),
+            Effect.ignore,
+          );
+          const reindexResult = yield* Effect.promise(() => reindexRag({ ragBaseUrl }));
+          if (!reindexResult.ok) {
+            console.warn(`[${mode}] RAG reindex warning after #${pr.issue} merge: ${reindexResult.reason}`);
+          }
         }
       }
     });

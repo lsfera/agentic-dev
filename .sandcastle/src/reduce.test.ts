@@ -246,6 +246,47 @@ test("PrMerged unblocks all fully-resolved dependents in one call", () => {
   assert.ok(actions.some((a) => a.type === "Relabel" && (a as { issueId: number }).issueId === 3));
 });
 
+// ─── PrMerged + Reindex (RAG) ──────────────────────────────────────────────
+
+test("PrMerged with rag=true in policy → emits Reindex action", () => {
+  const mergedPr = { issue: 1, ciStatus: "success" as CiStatus, merged: true };
+  const state = base({ policy: { concurrency: 1, mode: "afk", rag: true } });
+  const actions = reduce(state, { type: "PrMerged", pr: mergedPr });
+  assert.ok(actions.some((a) => a.type === "Reindex"), "must emit Reindex when rag=true");
+});
+
+test("PrMerged with rag=false in policy → no Reindex action", () => {
+  const mergedPr = { issue: 1, ciStatus: "success" as CiStatus, merged: true };
+  const state = base({ policy: { concurrency: 1, mode: "afk", rag: false } });
+  const actions = reduce(state, { type: "PrMerged", pr: mergedPr });
+  assert.ok(!actions.some((a) => a.type === "Reindex"), "must not emit Reindex when rag=false");
+});
+
+test("PrMerged with rag unset in policy → no Reindex action", () => {
+  const mergedPr = { issue: 1, ciStatus: "success" as CiStatus, merged: true };
+  const state = base(); // rag unset
+  const actions = reduce(state, { type: "PrMerged", pr: mergedPr });
+  assert.ok(!actions.some((a) => a.type === "Reindex"), "must not emit Reindex when rag is unset");
+});
+
+test("PrMerged with rag=true emits both Relabel for dependents and Reindex", () => {
+  const mergedPr = { issue: 1, ciStatus: "success" as CiStatus, merged: true };
+  const state = base({
+    issues: [{ id: 2, labels: [], blockedBy: [1] }],
+    policy: { concurrency: 1, mode: "afk", rag: true },
+  });
+  const actions = reduce(state, { type: "PrMerged", pr: mergedPr });
+  assert.ok(actions.some((a) => a.type === "Relabel"), "must emit Relabel for dependent");
+  assert.ok(actions.some((a) => a.type === "Reindex"), "must also emit Reindex");
+});
+
+test("PrMerged with rag=true and no dependents → emits only Reindex", () => {
+  const mergedPr = { issue: 1, ciStatus: "success" as CiStatus, merged: true };
+  const state = base({ policy: { concurrency: 1, mode: "afk", rag: true } });
+  const actions = reduce(state, { type: "PrMerged", pr: mergedPr });
+  assert.deepEqual(actions, [{ type: "Reindex" }]);
+});
+
 // ─── SandboxFinished / EnableAutoMerge / WaitForHuman ───────────────────────
 
 test("afk mode + SandboxFinished → label transition in-progress→in-review BEFORE StartReview", () => {
