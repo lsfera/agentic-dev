@@ -282,6 +282,7 @@ pull. Build them from the `.sandcastle` context:
 ```bash
 docker build -f .sandcastle/docker/Dockerfile          -t sandcastle:local          .sandcastle
 docker build -f .sandcastle/docker/Dockerfile.opencode -t sandcastle-opencode:local .sandcastle
+docker build -f .sandcastle/docker/Dockerfile.rust     -t sandcastle-rust:local     .sandcastle   # Rust target projects
 ```
 
 A project that needs an **owned** image (so the #40 orphan sweep won't let another

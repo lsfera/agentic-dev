@@ -10,7 +10,7 @@ Location: `.sandcastle/` lives **per mounted project**, inside the folder bound 
 .sandcastle/
   run.sh  package.json  tsconfig.json  orchestrator.env(.example)   launcher + config
   src/      *.ts and *.test.ts (tests stay beside their sources); entrypoint src/main.ts
-  docker/   Dockerfile, Dockerfile.opencode, Dockerfile.dotnet (build context remains .sandcastle/)
+  docker/   Dockerfile, Dockerfile.opencode, Dockerfile.dotnet, Dockerfile.rust (build context remains .sandcastle/)
   prompts/  prompt-*.md, review-*.md
 ```
 

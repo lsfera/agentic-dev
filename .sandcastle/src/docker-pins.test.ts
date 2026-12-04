@@ -204,8 +204,20 @@ test("every CLI version pinned in a sandbox Dockerfile is matched by the Renovat
     [...readFile(file).matchAll(matcher)].map((m) => m.groups!.depName!),
   );
   assert.ok(found.includes("opencode-ai"), "opencode must be tracked");
-  assert.equal(found.filter((n) => n === "@anthropic-ai/claude-code").length, 2);
+  assert.equal(found.filter((n) => n === "@anthropic-ai/claude-code").length, 3);
   for (const file of sandcastleDockerfiles()) {
     assert.doesNotMatch(readFile(file), /npm install -g [^\n$]*@\d+\.\d+\.\d+/, `${file}: pin through an annotated ARG`);
   }
+});
+
+test("the Rust sandbox image ships clippy and rustfmt, and is built by CI and published", () => {
+  const dockerfile = readFile(join(dockerDir, "Dockerfile.rust"));
+  assert.match(dockerfile, /^FROM rust:\d+\.\d+\.\d+-bookworm@sha256:/m);
+  assert.match(dockerfile, /rustup component add clippy rustfmt/);
+  assert.match(dockerfile, /\/etc\/profile\.d\/cargo\.sh/, "login shells keep cargo on PATH");
+  assert.match(dockerfile, /^LABEL "agentic\.sandbox"="1"$/m, "the orphan sweep finds containers by this label");
+  const workflow = (f: string) => readFile(join(root, ".github", "workflows", f));
+  assert.match(workflow("ci.yml"), /dockerfile: \[[^\]]*Dockerfile\.rust/);
+  assert.match(workflow("publish-images.yml"), /- variant: sandbox-rust\n\s+dockerfile: Dockerfile\.rust/);
+  assert.match(workflow("publish-images.yml"), /- "\.sandcastle\/docker\/Dockerfile\.rust"/);
 });

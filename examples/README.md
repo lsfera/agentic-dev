@@ -14,6 +14,20 @@ per-example notes), then launch with `afk` / `hitl`.
 | Many issues in parallel | [`parallel-throughput/`](parallel-throughput/) | claude | prebuilt GHCR `:latest` | `AGENTIC_CONCURRENCY` > 1 |
 | Non-TypeScript target project (dotnet) | [`dotnet-project/`](dotnet-project/) | claude | built `Dockerfile.dotnet` `:local` | targets an external repo via `AGENTIC_REPO` |
 
+## Rust target projects
+
+`.sandcastle/docker/Dockerfile.rust` is the inner image for a Rust project: the official Rust
+toolchain with clippy and rustfmt, plus Claude Code. Use the prebuilt
+`ghcr.io/lsfera/agentic-dev/sandbox-rust:latest` (published from `main`), or build it from this
+repository, and point `orchestrator.env` at it:
+
+```sh
+docker build -f .sandcastle/docker/Dockerfile.rust -t sandcastle-rust:local .sandcastle
+SANDCASTLE_IMAGE=sandcastle-rust:local
+```
+
+It serves the claude tier only: the local-tier image has no Rust toolchain.
+
 ## Common to every example
 
 - **`GH_TOKEN`** (in `orchestrator.env`) — the orchestrator's own `gh` token for
