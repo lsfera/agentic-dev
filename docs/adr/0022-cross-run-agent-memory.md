@@ -34,3 +34,14 @@ headroom-ai ships two products that look adjacent to this need, evaluated and re
 - Every `/afk` implementation run now costs one extra `gh issue view --json comments` read (retrieval) and, best-effort, one or more `gh issue comment` writes — bounded, not on the critical path (fail-open).
 - The pinned memory issue accumulates comments indefinitely; nothing prunes it beyond the last-N retrieval cap. If comment volume ever becomes a problem, dedup or archival is the follow-up, not a v1 concern.
 - `SandboxOutcome` now exposes raw `stdout`, and `buildAgentInput` takes an extra `memoryContext` parameter — both are caller-supplied, keeping `sandbox-runner.ts` free of any GitHub I/O (that stays in `issue-source.ts` / `memory-store.ts`, matching the existing pure-reducer/impure-adapter split).
+
+## Addendum (2026-12-04): only the orchestrator's own comments count
+
+Anyone with a GitHub account can comment on a public repository's issues, and memory comments go
+into the implementing agent's prompt. The orchestrator therefore reads only comments written by its
+own GitHub user (`viewerDidAuthor`), for memory and for the retry-attempt markers alike.
+
+- A memory entry another maintainer writes by hand is ignored.
+- Switching `GH_TOKEN` to a different user or App starts with an empty memory and fresh retry
+  budgets; earlier comments are not read.
+- Locking the memory issue to collaborators is a sensible extra, not a substitute.

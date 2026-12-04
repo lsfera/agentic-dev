@@ -340,11 +340,17 @@ export class IssueSource {
     );
   }
 
-  /** All comment bodies on an issue, oldest first (as GitHub returns them). */
+  /**
+   * Bodies of the comments the orchestrator's own GitHub user wrote on an
+   * issue, oldest first. Anyone can comment on a public repository, and these
+   * bodies feed agent prompts (memory, ADR-0022) and the retry budget, so
+   * everyone else's are dropped.
+   */
   listComments(n: number): Effect.Effect<string[], GhError> {
-    return this.ghJson<{ comments: { body: string }[] }>("listComments", ["issue", "view", String(n), "--json", "comments"]).pipe(
-      Effect.map((raw) => raw.comments.map((c) => c.body)),
-    );
+    return this.ghJson<{ comments: { body: string; viewerDidAuthor?: boolean }[] }>(
+      "listComments",
+      ["issue", "view", String(n), "--json", "comments"],
+    ).pipe(Effect.map((raw) => raw.comments.filter((c) => c.viewerDidAuthor === true).map((c) => c.body)));
   }
 
   /** Return the unified diff for the PR on the given issue's branch. */
