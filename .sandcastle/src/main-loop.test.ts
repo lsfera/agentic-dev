@@ -340,6 +340,78 @@ esac`,
   }
 });
 
+/** Run the loop to completion against a gh script and a fake sidecar. */
+async function runBootMerge(rag: boolean, opts: { mergesWhileRunning: boolean }) {
+  const fx = fixture("[]");
+  const pr = '{"number":10,"headRefName":"agent/issue-10","isCrossRepository":false}';
+  const seen = join(fx.root, "seen");
+  // Merged before the start, or open at boot and merged by the first poll tick.
+  // Boot lists open PRs before merged ones; a tick lists merged ones first.
+  const merged = opts.mergesWhileRunning
+    ? `if [ -f "${seen}" ]; then echo '[${pr}]'; else touch "${seen}"; echo '[]'; fi`
+    : `echo '[${pr}]'`;
+  const open = opts.mergesWhileRunning
+    ? `if [ -f "${seen}" ]; then echo '[]'; else echo '[${pr.replace("}", ',"mergeable":"MERGEABLE","statusCheckRollup":[]}')}]'; fi`
+    : `echo '[]'`;
+  writeFileSync(
+    join(fx.root, "bin", "gh"),
+    `#!/bin/sh
+echo "gh $*" >> "${fx.calls}"
+case "$*" in
+  *"pr list --state merged"*) ${merged} ;;
+  *"pr list --state open"*) ${open} ;;
+  *"--label ready-for-agent"*) echo '[]' ;;
+  *"issue list"*) echo '[{"number":11,"labels":[],"body":"Blocked by #10"}]' ;;
+  *"pr list"*|*"dependencies/blocked_by"*) echo '[]' ;;
+  *) echo ok ;;
+esac`,
+  );
+  let reindexCount = 0;
+  const server = createServer((req, res) => {
+    if (req.method === "POST" && req.url === "/reindex") reindexCount++;
+    res.writeHead(202);
+    res.end("{}");
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const env: Record<string, string | undefined> = { ...fx.env, AGENTIC_RECONCILE_INTERVAL_MS: "100", AGENTIC_RAG_BASE_URL: url };
+  if (rag) env.AGENTIC_RAG = "1";
+  else delete env.AGENTIC_RAG;
+  try {
+    const out = await new Promise<{ code: number | null; text: string }>((resolve, reject) => {
+      const child = spawn(TSX, [MAIN], { cwd: fx.work, env });
+      let text = "";
+      const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`timed out:\n${text}`)); }, 30_000);
+      child.stdout.on("data", (d: Buffer) => (text += d));
+      child.stderr.on("data", (d: Buffer) => (text += d));
+      child.on("close", (code) => { clearTimeout(timer); resolve({ code, text }); });
+    });
+    assert.equal(out.code, 0, out.text);
+    return { text: out.text, calls: readFileSync(fx.calls, "utf8"), reindexCount };
+  } finally {
+    server.close();
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+}
+
+test("main loop: a dependent of a PR merged while down is unblocked at startup, once (#262)", async () => {
+  const r = await runBootMerge(true, { mergesWhileRunning: false });
+  assert.equal((r.calls.match(/gh issue edit 11 --add-label ready-for-agent/g) ?? []).length, 1, r.text);
+  assert.equal(r.reindexCount, 1, r.text);
+});
+
+test("main loop with AGENTIC_RAG unset: startup unblocks dependents and never reindexes (#262)", async () => {
+  const r = await runBootMerge(false, { mergesWhileRunning: false });
+  assert.equal((r.calls.match(/gh issue edit 11 --add-label ready-for-agent/g) ?? []).length, 1, r.text);
+  assert.equal(r.reindexCount, 0, r.text);
+});
+
+test("main loop with AGENTIC_RAG=1: a PR that merges while running causes one reindex (#262)", async () => {
+  const r = await runBootMerge(true, { mergesWhileRunning: true });
+  assert.match(r.text, /PR for #10 merged \(reconcile\)/);
+  assert.equal(r.reindexCount, 1, r.text);
+});
+
 test("main loop with AGENTIC_PIPELINE=1: a marked PR with red CI and no rounds left is handed to a human", async () => {
   const fx = fixture("[]");
   const pr = {
