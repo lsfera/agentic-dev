@@ -7,7 +7,7 @@ choice of local harness and model has to rest on measured results, not assumptio
 orchestrator must stop exposing its most privileged credentials (docker socket, ssh-agent,
 `GH_TOKEN`) to untrusted diffs, and its pushes must be scoped to one repo with no ability to change
 workflows. M0 is a go/no-go spike that produces evidence and a report on a long-lived branch. M1
-fixes security findings 1, 2, 3 and 10 from `factory-context/shared-context.md`.
+fixes security findings 1, 2, 3 and 10 from the maintainer's planning notes (not in this repository).
 
 ## Goals
 - G-1: Pick a local harness and model using evidence (D3: opencode stays the default unless

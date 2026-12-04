@@ -22,6 +22,9 @@ printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$(claude setup-token)" > .sandcastle/.env
 - Issues with unmet blockers are skipped; the unblock cascade re-queues dependents
   as PRs merge, so the pool stays fed without manual relabeling.
 
+Pushing also needs the author GitHub App: set `GITHUB_APP_ID` and
+`GITHUB_APP_PRIVATE_KEY_PATH` ([setup](../../docs/github-token.md#the-two-github-apps)).
+
 ## Run
 
 ```bash

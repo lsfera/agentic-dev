@@ -1,6 +1,6 @@
 # Per-repo RAG sidecar
 
-**Status:** Accepted (compose opt-in). First use by the orchestrator is a future slice.
+**Status:** Accepted, opt-in (`--profile rag` and `AGENTIC_RAG=1`).
 
 ## Context
 
@@ -48,8 +48,12 @@ this slug for the Qdrant collection name. Without it the sidecar falls back to t
 directory name.
 
 The full contract between the Rust sidecar and this TypeScript orchestrator is
-`docs/contract-rag.md`. The orchestrator does not use the sidecar yet; that is a
-future slice (gated on `AGENTIC_RAG=1` and a healthy `/health` response).
+`docs/contract-rag.md`.
+
+The orchestrator uses the sidecar only with `AGENTIC_RAG=1` and a `/health` answer with
+contract version 1 and a collection for this repository. It then registers the `rag` MCP
+server in implementation and fix-up sandboxes of either tier, adds a prompt hint, and asks
+for a reindex after a PR merges. Every failure leaves the run going without RAG.
 
 ## Consequences
 

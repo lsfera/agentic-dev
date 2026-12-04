@@ -45,3 +45,23 @@ _Avoid_: approval (reserved for the `/hitl` human merge gate).
 
 **Vertical slice**:
 An issue delivering end-to-end value through all layers, as opposed to a horizontal layer of work. What `/to-issues` produces.
+
+**Pipeline**:
+The opt-in `/afk` flow in which a PR is reviewed only after CI is green, and may get fix-up runs (ADR-0034).
+
+**Fix-up run**:
+A sandbox run on an existing PR branch to repair red CI or a changes-requested review. At most two per PR.
+_Avoid_: retry (that is a fresh attempt at an issue that produced no PR).
+
+**ready-for-human**:
+The label marking an issue the orchestrator has handed to a person.
+
+**Author App**:
+The GitHub App whose short-lived token the orchestrator fetches and pushes with.
+
+**Reviewer App**:
+The GitHub App set up to post PR reviews; not used yet.
+
+**RAG sidecar**:
+The opt-in per-repository code index (`agentic-rag`) that sandboxes query over MCP (ADR-0035).
+_Avoid_: the index server, search service.

@@ -29,6 +29,7 @@ bash "${LOCAL_WORKSPACE_FOLDER}/.sandcastle/run.sh" hitl $ARGUMENTS
 - Claims `ready-for-agent` issues and runs sandboxes exactly as in `/afk`.
 - After each sandbox, opens a PR and logs `→ PR open, waiting for human review`
   instead of enabling auto-merge.
+- Does not wait for you between issues: an open PR frees the slot, so the next ready issue is claimed.
 - Keeps polling while PRs are open so it can detect your action:
   - **Merge the PR** → `PrMerged` unblocks dependents; they enter the ready-set
     on the next tick.

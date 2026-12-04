@@ -33,12 +33,15 @@ It serves the claude tier only: the local-tier image has no Rust toolchain.
 - **`GH_TOKEN`** (in `orchestrator.env`) — the orchestrator's own `gh` token for
   issue list/label/comment and PR create. On the host: `gh auth token`. It stays
   in `orchestrator.env` so it never reaches the inner sandboxes.
+- **Author GitHub App** — `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY_PATH` in
+  `orchestrator.env`. `afk` / `hitl` push with it and refuse to start without it
+  ([setup](../docs/github-token.md#the-two-github-apps)).
 - **Claude tier** also needs `.sandcastle/.env` with `CLAUDE_CODE_OAUTH_TOKEN`
   (mint with `claude setup-token`). The **local** tier doesn't.
 - **`AGENTIC_REPO`** is optional — omit it to act on the repo `gh` detects from the
   working directory; set `owner/name` to target another repo.
 - **Run mode** is chosen by the launcher, not the env: `afk` (autonomous) or
-  `hitl` (approve between issues). Every example works with either.
+  `hitl` (you merge each PR). Every example works with either.
 
 See the repository README for the bigger picture (tiers, the prebuilt images, and
 the `afk`/`hitl` launchers).

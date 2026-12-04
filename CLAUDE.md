@@ -13,6 +13,11 @@ There are two ways to drive the workflow:
 Both modes use the same slash commands. `/exec` detects the context automatically
 (`AGENTIC_IN_CONTAINER` env var, baked into the image) and routes correctly.
 
+## GitHub Apps
+
+`afk` / `hitl` fetch and push with the author GitHub App and refuse to start without it
+(`docs/github-token.md`).
+
 ## Code and tests
 
 The orchestrator is TypeScript in `.sandcastle/`. Check a change with
@@ -92,8 +97,8 @@ foreground as before.
 /grill-with-docs           →  interview + domain model
 /to-spec                   →  structured spec
 /to-tickets                →  GitHub issues (vertical slices, label: ready-for-agent)
-/afk                       →  autonomous: sub-agent per issue, no interruptions
-/hitl                      →  reviewed: sub-agent per issue, approve between each
+/afk                       →  autonomous: sandbox + PR per issue, auto-merge after AI review and CI
+/hitl                      →  reviewed: sandbox + PR per issue, you merge each PR
 ./down.sh <folder>         →  tear down when done
 ```
 
@@ -104,8 +109,8 @@ foreground as before.
 /grill-me-with-docs   →  interview + docs/grill-output.md
 /to-prd               →  docs/prd.md
 /to-issues            →  GitHub issues (vertical slices, label: ready-for-agent)
-/afk                  →  autonomous: sub-agent per issue, no interruptions
-/hitl                 →  reviewed: sub-agent per issue, approve between each
+/afk                  →  autonomous: sandbox + PR per issue, auto-merge after AI review and CI
+/hitl                 →  reviewed: sandbox + PR per issue, you merge each PR
 ./down.sh <folder>    →  tear down when done
 ```
 
@@ -135,6 +140,7 @@ fallback). This is what cockpit mode depends on.
 | `ready-for-agent` | Issue is unblocked and waiting to be claimed by the orchestrator |
 | `agent:in-progress` | A sandbox is actively implementing this issue |
 | `agent:in-review` | The AI reviewer is running on the open PR (afk mode only) |
+| `ready-for-human` | The orchestrator handed the issue to a person (blocked push, token failure, or the pipeline gave up) |
 
 `agent:in-progress` and `agent:in-review` are **durable mirrors** of the orchestrator's in-flight state (ADR-0021). They are written at each transition and read at startup to recover work left mid-flight by a crashed predecessor (`State.inFlight` remains the authoritative runtime source of truth — the labels are only read once, at boot). The orchestrator creates both labels idempotently on startup.
 
@@ -154,9 +160,9 @@ to 0 (fail-open).
 
 ### Implementation approach
 
-Each implementation sub-agent uses `/tdd` (red → green → refactor) per acceptance criterion,
-runs all shell via `/exec`, stays scoped to its issue's files, and never pushes to main or
-adds dependencies on its own.
+Each implementing agent runs inside its own sandbox, is asked to work test-first, stays scoped
+to its issue's files and adds no dependencies of its own. It commits to `agent/issue-<N>` and
+never pushes: the orchestrator pushes the branch and opens the PR.
 
 ## Permissions
 

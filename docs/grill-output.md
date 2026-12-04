@@ -1,6 +1,7 @@
 # Grill output: software factory, TypeScript track, M0 + M1
 
-Source: `factory-context/` bundle (shared-context.md, track-typescript.md, contract-rag.md),
+Source: the maintainer's planning notes (shared context, TypeScript track, RAG contract; not in
+this repository, though the contract now is: `docs/contract-rag.md`),
 grilled 2026-11-30. Decisions D1–D7, findings 1–12 and RAG contract v1 are taken as given.
 
 ## What we're building

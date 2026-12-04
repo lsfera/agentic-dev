@@ -18,11 +18,14 @@ image so there's no local docker build. Best for most adopters.
 2. Make sure the GHCR package is pullable — it must be public, or run
    `docker login ghcr.io` on the host.
 
+Pushing also needs the author GitHub App: set `GITHUB_APP_ID` and
+`GITHUB_APP_PRIVATE_KEY_PATH` ([setup](../../docs/github-token.md#the-two-github-apps)).
+
 ## Run
 
 ```bash
-afk      # autonomous — one sub-agent per ready-for-agent issue, no interruptions
-hitl     # reviewed — approve between issues
+afk      # autonomous — one sandbox per ready-for-agent issue, no interruptions
+hitl     # reviewed — you merge each PR
 ```
 
 Each ready issue is implemented in a disposable sandbox from
