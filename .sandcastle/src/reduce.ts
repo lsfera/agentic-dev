@@ -72,6 +72,9 @@ export interface Policy {
   readonly pipeline?: boolean;
   /** Maximum fix-up rounds per PR before a human takes over (default 2). */
   readonly maxFixupRounds?: number;
+  /** RAG sidecar is active for this run (AGENTIC_RAG=1). When true, PrMerged
+   *  emits a Reindex action so the orchestrator can refresh the sidecar's index. */
+  readonly rag?: boolean;
 }
 
 export interface State {
@@ -105,6 +108,7 @@ export type Action =
   | { type: "RemoveLabel"; issueId: number; label: string }
   | { type: "WaitForHuman"; pr: Pr }
   | { type: "Comment"; issueId: number; body: string }
+  | { type: "Reindex" }
   | { type: "Stop" };
 
 export function reduce(state: State, event: Event): Action[] {
@@ -145,20 +149,24 @@ function isReady(issue: Issue, state: State): boolean {
 
 /** When a PR merges, emit Relabel for any issue whose every blocker is now
  *  merged — including the one that just merged. The orchestrator executes the
- *  Relabel so the next Tick picks the issue up as ready. */
+ *  Relabel so the next Tick picks the issue up as ready. When RAG is active,
+ *  also emit a Reindex action so the sidecar's index stays current. */
 function onPrMerged(state: State, mergedPr: Pr): Action[] {
   const mergedIds = new Set(
     state.prs.filter((pr) => pr.merged).map((pr) => pr.issue),
   );
   mergedIds.add(mergedPr.issue);
 
-  return state.issues
+  const relabels: Action[] = state.issues
     .filter(
       (issue) =>
         issue.blockedBy.includes(mergedPr.issue) &&
         issue.blockedBy.every((id) => mergedIds.has(id)),
     )
     .map((issue) => ({ type: "Relabel", issueId: issue.id, label: READY_LABEL }));
+
+  if (state.policy.rag) relabels.push({ type: "Reindex" });
+  return relabels;
 }
 
 function onSandboxFinished(state: State, event: { issue: number; pr: Pr }): Action[] {

@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { sanitizeSlug, assessRag, checkRagGate } from "./rag-gate.ts";
+import { sanitizeSlug, assessRag, checkRagGate, reindexRag } from "./rag-gate.ts";
 
 // ─── sanitizeSlug ────────────────────────────────────────────────────────────
 
@@ -271,6 +271,91 @@ test("checkRagGate: inactive when health response is malformed JSON (string body
   } finally {
     if (prev === undefined) delete process.env.AGENTIC_RAG;
     else process.env.AGENTIC_RAG = prev;
+    server.close();
+  }
+});
+
+// ─── reindexRag (stub HTTP server) ────────────────────────────────────────────
+
+function startReindexStub(statusCode: number, body: object = {}): Promise<{ server: Server; url: string }> {
+  return new Promise((resolve) => {
+    const server = createServer((_req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      res.writeHead(statusCode);
+      res.end(JSON.stringify(body));
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address() as { port: number };
+      resolve({ server, url: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+test("reindexRag: 202 → ok", async () => {
+  const { server, url } = await startReindexStub(202, { job: "j1", from_sha: null, to_sha: "abc" });
+  try {
+    const result = await reindexRag({ ragBaseUrl: url });
+    assert.deepEqual(result, { ok: true });
+  } finally {
+    server.close();
+  }
+});
+
+test("reindexRag: 409 (job already running) → ok (treated as success)", async () => {
+  const { server, url } = await startReindexStub(409, { error: "job already running", job: "j1" });
+  try {
+    const result = await reindexRag({ ragBaseUrl: url });
+    assert.deepEqual(result, { ok: true });
+  } finally {
+    server.close();
+  }
+});
+
+test("reindexRag: 500 → not ok with reason", async () => {
+  const { server, url } = await startReindexStub(500, { error: "internal" });
+  try {
+    const result = await reindexRag({ ragBaseUrl: url });
+    assert.equal(result.ok, false);
+    assert.ok("reason" in result && typeof result.reason === "string");
+    assert.match(result.reason, /HTTP 500/);
+  } finally {
+    server.close();
+  }
+});
+
+test("reindexRag: 400 (bad ref) → not ok with reason", async () => {
+  const { server, url } = await startReindexStub(400, { error: "bad ref" });
+  try {
+    const result = await reindexRag({ ragBaseUrl: url });
+    assert.equal(result.ok, false);
+    assert.match((result as { ok: false; reason: string }).reason, /HTTP 400/);
+  } finally {
+    server.close();
+  }
+});
+
+test("reindexRag: unreachable sidecar → not ok with reason (never throws)", async () => {
+  const result = await reindexRag({ ragBaseUrl: "http://127.0.0.1:1" });
+  assert.equal(result.ok, false);
+  assert.match((result as { ok: false; reason: string }).reason, /reindex request failed/);
+});
+
+test("reindexRag: sends POST to /reindex", async () => {
+  let capturedMethod = "";
+  let capturedPath = "";
+  const server = createServer((req, res) => {
+    capturedMethod = req.method ?? "";
+    capturedPath = req.url ?? "";
+    res.writeHead(202);
+    res.end(JSON.stringify({ job: "j1", from_sha: null, to_sha: "abc" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  try {
+    await reindexRag({ ragBaseUrl: url });
+    assert.equal(capturedMethod, "POST");
+    assert.equal(capturedPath, "/reindex");
+  } finally {
     server.close();
   }
 });
