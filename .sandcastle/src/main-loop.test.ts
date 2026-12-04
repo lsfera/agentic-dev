@@ -273,6 +273,73 @@ test("main loop: a token failure after startup parks the issue (no retry used) a
   }
 });
 
+test("main loop with AGENTIC_RAG=1: multiple boot-merged PRs trigger at most one reindex (#262)", async () => {
+  // Two agent PRs that merged before this orchestrator run started.
+  // Without the fix, handlePrMerged fires for each → N reindexes.
+  // With the fix, boot reconcile pre-seeds seenMerges and coalesces to 1.
+  const fx = fixture("[]");
+  const mergedPrs = JSON.stringify([
+    { number: 10, headRefName: "agent/issue-10", isCrossRepository: false },
+    { number: 11, headRefName: "agent/issue-11", isCrossRepository: false },
+  ]);
+  writeFileSync(join(fx.root, "merged.json"), mergedPrs);
+  writeFileSync(
+    join(fx.root, "bin", "gh"),
+    `#!/bin/sh
+echo "gh $*" >> "${fx.calls}"
+case "$*" in
+  *"pr list --state merged"*) cat "${join(fx.root, "merged.json")}" ;;
+  *"issue list"*|*"pr list"*|*"dependencies/blocked_by"*) echo '[]' ;;
+  *"issue view"*) echo '{"number":7,"title":"t","body":"b","labels":[]}' ;;
+  *) echo ok ;;
+esac`,
+  );
+  chmodSync(join(fx.root, "bin", "gh"), 0o755);
+
+  // Fake reindex server: count POST /reindex calls, respond 202.
+  let reindexCount = 0;
+  const ragServer = await new Promise<{ server: ReturnType<typeof createServer>; url: string }>((resolve) => {
+    const server = createServer((req, res) => {
+      if (req.method === "POST" && req.url === "/reindex") {
+        reindexCount++;
+        res.writeHead(202);
+        res.end("{}");
+      } else {
+        res.writeHead(404);
+        res.end("{}");
+      }
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address() as { port: number };
+      resolve({ server, url: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+
+  try {
+    const out = await new Promise<{ code: number | null; text: string }>((resolve, reject) => {
+      const child = spawn(TSX, [MAIN], {
+        cwd: fx.work,
+        env: { ...fx.env, AGENTIC_RAG: "1", AGENTIC_RAG_BASE_URL: ragServer.url },
+      });
+      let text = "";
+      const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`timed out:\n${text}`)); }, 45_000);
+      child.stdout.on("data", (d: Buffer) => (text += d));
+      child.stderr.on("data", (d: Buffer) => (text += d));
+      child.on("close", (code) => { clearTimeout(timer); resolve({ code, text }); });
+    });
+    assert.equal(out.code, 0, out.text);
+    assert.match(out.text, /nothing ready, nothing in flight — done/);
+    assert.match(out.text, /boot reconcile.*reindexing RAG sidecar/);
+    assert.equal(reindexCount, 1, `expected exactly 1 reindex call for 2 boot-merged PRs, got ${reindexCount}`);
+    // The first reconcile tick must not replay the already-seeded merges.
+    const calls = readFileSync(fx.calls, "utf8");
+    assert.ok((calls.match(/gh pr list --state merged/g) ?? []).length >= 1, "merged PRs fetched at boot");
+  } finally {
+    ragServer.server.close();
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
 test("main loop with AGENTIC_PIPELINE=1: a marked PR with red CI and no rounds left is handed to a human", async () => {
   const fx = fixture("[]");
   const pr = {

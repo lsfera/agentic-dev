@@ -503,15 +503,16 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     const fetched = yield* Effect.all([
       gh("listAll (boot reconcile)", issues.listAll()),
       gh("listOpenPrs (boot reconcile)", issues.listOpenPrs()),
+      gh("listMergedPrs (boot reconcile)", issues.listMergedPrs()),
     ]).pipe(
       Effect.catch((err) =>
         Effect.sync(() => {
           console.warn(`[${mode}] boot reconcile: could not fetch state — skipping:`, causeOf(err));
-          return [[], []] as [import("./reduce.ts").Issue[], Pr[]];
+          return [[], [], []] as [import("./reduce.ts").Issue[], Pr[], Pr[]];
         }),
       ),
     );
-    const [bootIssues, bootOpenPrs] = fetched;
+    const [bootIssues, bootOpenPrs, bootMergedPrs] = fetched;
     const bootActions = reconcileFromLabels(bootIssues, bootOpenPrs);
     if (bootActions.length > 0) {
       console.log(`[${mode}] boot reconcile: ${bootActions.length} action(s) from crashed predecessor`);
@@ -556,6 +557,41 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
           yield* applyReviewActions(followUps, n, output, prefix);
         });
         track(yield* Effect.forkChild(rereview));
+      }
+    }
+
+    // Pre-seed seenMerges with all currently-merged PRs so the first reconcile
+    // tick does not replay them (#262). Dependency unblocking (Relabel) still runs;
+    // all Reindex actions are coalesced into at most one base refresh + reindex.
+    let bootNeedsReindex = false;
+    const bootAllPrs = [...bootMergedPrs, ...bootOpenPrs];
+    for (const bootPr of bootMergedPrs) {
+      seenMerges.add(bootPr.issue);
+      const unblockState: State = { issues: bootIssues, prs: bootAllPrs, inFlight, policy };
+      const unblockActions = reduce(unblockState, { type: "PrMerged", pr: bootPr });
+      for (const unblockAction of unblockActions) {
+        if (unblockAction.type === "Relabel") {
+          console.log(`[${mode}] boot reconcile: PR for #${bootPr.issue} merged — relabelling #${unblockAction.issueId} as ${unblockAction.label}`);
+          yield* addLabel(unblockAction.issueId, unblockAction.label).pipe(
+            orLog(`[${mode}] boot reconcile: could not relabel #${unblockAction.issueId}:`),
+          );
+        }
+        if (unblockAction.type === "Reindex") {
+          bootNeedsReindex = true;
+        }
+      }
+    }
+    if (bootNeedsReindex) {
+      console.log(`[${mode}] boot reconcile: refreshing base and reindexing RAG sidecar (once for all prior merges)`);
+      yield* refreshBaseEffect(base, gitGuard.run).pipe(
+        Effect.tapError((err) =>
+          Effect.sync(() => console.warn(`[${mode}] boot reconcile: refreshBase before RAG reindex failed:`, causeOf(err))),
+        ),
+        Effect.ignore,
+      );
+      const bootReindexResult = yield* Effect.promise(() => reindexRag({ ragBaseUrl }));
+      if (!bootReindexResult.ok) {
+        console.warn(`[${mode}] boot reconcile: RAG reindex warning: ${bootReindexResult.reason}`);
       }
     }
   }
