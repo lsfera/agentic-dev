@@ -139,8 +139,8 @@ export interface RunnerOptions {
   /** Values never to be echoed in progress lines on stdout (progress.ts). */
   readonly knownSecrets?: readonly KnownSecret[];
   /** When true (AGENTIC_RAG=1 and sidecar healthy), register the rag MCP server
-   *  in the sandbox and inject a RAG_HINT into the prompt. Only used for the
-   *  claude tier — the reviewer and local tier are unaffected. */
+   *  in the sandbox and inject a RAG_HINT into the prompt. Applies to both the
+   *  claude tier (via `claude mcp add`) and the local tier (via opencode config patch). */
   readonly ragActive?: boolean;
 }
 
@@ -303,26 +303,38 @@ function buildTierInput(
   };
 
   if (opts.tier === "local") {
+    // opencode resolves its Ollama provider from its *global* config
+    // (~/.config/opencode/opencode.json), NOT from a config in the worktree
+    // cwd under sandcastle's launch — without this the provider never resolves,
+    // opencode bails before any inference (Ollama shows no model loaded), and
+    // every iteration is an empty "started → stopped" turn. Relocate the
+    // copied worktree config into opencode's global path so the model loads.
+    const localOnSandboxReady: SandboxReadyHook[] = [
+      {
+        command:
+          "mkdir -p \"$HOME/.config/opencode\" && " +
+          "cp opencode.json \"$HOME/.config/opencode/opencode.json\"",
+      },
+    ];
+    if (opts.ragActive) {
+      localOnSandboxReady.push({
+        // Patch the global opencode config to add the RAG MCP server.
+        // A failing patch must not fail the sandbox.
+        command:
+          `node -e "const fs=require('fs'),p=process.env.HOME+'/.config/opencode/opencode.json',c=JSON.parse(fs.readFileSync(p,'utf8'));c.mcp=c.mcp||{};c.mcp.rag={type:'remote',url:'${RAG_MCP_URL}'};fs.writeFileSync(p,JSON.stringify(c,null,2));" || true`,
+      });
+    }
     return {
       agent: opencode(opts.localModel ?? "ollama/qwen3-coder:30b"),
       imageName: opts.localImageName ?? "sandcastle-opencode:local",
       network: opts.network,
       copyToWorktree: ["opencode.json"],
-      // opencode resolves its Ollama provider from its *global* config
-      // (~/.config/opencode/opencode.json), NOT from a config in the worktree
-      // cwd under sandcastle's launch — without this the provider never resolves,
-      // opencode bails before any inference (Ollama shows no model loaded), and
-      // every iteration is an empty "started → stopped" turn. Relocate the
-      // copied worktree config into opencode's global path so the model loads.
-      onSandboxReady: [
-        {
-          command:
-            "mkdir -p \"$HOME/.config/opencode\" && " +
-            "cp opencode.json \"$HOME/.config/opencode/opencode.json\"",
-        },
-      ],
+      onSandboxReady: localOnSandboxReady,
       promptFile: join(_dir, "..", "prompts", "prompt-local.md"),
-      promptArgs: basePromptArgs,
+      promptArgs: {
+        ...basePromptArgs,
+        RAG_HINT: opts.ragActive ? RAG_HINT_TEXT : "",
+      },
     };
   }
 

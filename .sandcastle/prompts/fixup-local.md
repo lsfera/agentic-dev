@@ -1,4 +1,5 @@
 You are fixing the open pull request for GitHub issue #{{ISSUE_NUMBER}}: "{{ISSUE_TITLE}}"
+{{RAG_HINT}}
 
 ## Issue
 {{ISSUE_BODY}}
