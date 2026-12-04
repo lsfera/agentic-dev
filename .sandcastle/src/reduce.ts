@@ -24,6 +24,13 @@ export const READY_LABEL = "ready-for-agent";
 export const IN_PROGRESS_LABEL = "agent:in-progress";
 export const IN_REVIEW_LABEL = "agent:in-review";
 
+/** The issue an `agent/issue-<N>` branch belongs to; null for any other branch.
+ *  A branch name proves nothing about its repository: check that separately. */
+export const agentBranchIssue = (branch: string): number | null => {
+  const m = branch.match(/^agent\/issue-(\d+)$/);
+  return m ? Number(m[1]) : null;
+};
+
 export type CiStatus = "none" | "pending" | "success" | "failure" | "conflicting";
 
 export type ReviewVerdict = "pass" | "changes-requested";

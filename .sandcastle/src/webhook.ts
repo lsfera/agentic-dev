@@ -3,6 +3,7 @@ import * as https from "node:https";
 import * as http from "node:http";
 import { Effect, Layer } from "effect";
 import { Mac, SecureRandom } from "effect/crypto";
+import { agentBranchIssue } from "./reduce.ts";
 
 /** Web-Crypto-backed HMAC service (Effect's crypto module). */
 export const MacLive = Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto));
@@ -117,6 +118,22 @@ export function parseSmeeEvent(rawData: string): SmeeEvent {
     headers[k.toLowerCase()] = Array.isArray(v) ? String((v as unknown[])[0]) : String(v);
   }
   return { body, headers, deliveryId: headers["x-github-delivery"] ?? "" };
+}
+
+/**
+ * Pure: the issue whose factory PR a `pull_request` delivery reports as merged,
+ * or null. Only a branch of the repository itself counts: a fork can name its
+ * branch anything. A delivery that doesn't say where the head lives is ignored
+ * (the reconcile poll recovers a genuine merge).
+ */
+export function mergedAgentIssue(body: unknown): number | null {
+  type Side = { ref?: string; repo?: { full_name?: string } | null };
+  const payload = body as { action?: string; pull_request?: { merged?: boolean; head?: Side; base?: Side } } | null;
+  const pr = payload?.pull_request;
+  if (payload?.action !== "closed" || !pr?.merged) return null;
+  const head = pr.head?.repo?.full_name;
+  if (!head || head !== pr.base?.repo?.full_name) return null;
+  return agentBranchIssue(pr.head?.ref ?? "");
 }
 
 /**

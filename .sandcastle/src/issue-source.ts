@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 import { Effect } from "effect";
 import { GhError } from "./errors.ts";
 import type { CheckEntry, PrSnapshot } from "./pipeline.ts";
-import { READY_LABEL, type Issue, type Pr, type CiStatus, type ReviewOutput } from "./reduce.ts";
+import { READY_LABEL, agentBranchIssue, type Issue, type Pr, type CiStatus, type ReviewOutput } from "./reduce.ts";
 
 const exec = promisify(execFile);
 
@@ -174,10 +174,11 @@ export class IssueSource {
           (b): Effect.Effect<number | null, GhError> => {
             if (b.state === "open") return Effect.succeed(b.number);
             // Closed: include only if resolved by a merged agent PR.
-            return this.ghJson<{ number: number }[]>(
+            // `--head` matches the branch name in forks too.
+            return this.ghJson<{ isCrossRepository?: boolean }[]>(
               "fetchNativeBlockers",
-              ["pr", "list", "--head", `agent/issue-${b.number}`, "--state", "merged", "--json", "number"],
-            ).pipe(Effect.map((prs) => (prs.length > 0 ? b.number : null)));
+              ["pr", "list", "--head", `agent/issue-${b.number}`, "--state", "merged", "--json", "number,isCrossRepository"],
+            ).pipe(Effect.map((prs) => (prs.some((pr) => pr.isCrossRepository === false) ? b.number : null)));
           },
           { concurrency: "unbounded" },
         ),
@@ -188,15 +189,15 @@ export class IssueSource {
 
   /** Merged PRs opened from `agent/issue-N` branches, mapped back to issue ids. */
   listMergedPrs(): Effect.Effect<Pr[], GhError> {
-    return this.ghJson<{ number: number; headRefName: string }[]>("listMergedPrs", [
+    return this.ghJson<ListedPr[]>("listMergedPrs", [
       "pr", "list",
       "--state", "merged",
-      "--json", "number,headRefName",
+      "--json", "number,headRefName,isCrossRepository",
     ]).pipe(
       Effect.map((raw) =>
         raw.flatMap((pr): Pr[] => {
-          const m = pr.headRefName.match(/issue-(\d+)$/);
-          return m ? [{ issue: parseInt(m[1], 10), ciStatus: "success" as CiStatus, merged: true }] : [];
+          const issue = factoryIssue(pr);
+          return issue === null ? [] : [{ issue, ciStatus: "success" as CiStatus, merged: true }];
         }),
       ),
     );
@@ -204,19 +205,21 @@ export class IssueSource {
 
   /** Open PRs from `agent/issue-N` branches, mapped back to issue ids. */
   listOpenPrs(): Effect.Effect<Pr[], GhError> {
-    return this.ghJson<{ number: number; headRefName: string; mergeable: string }[]>("listOpenPrs", [
+    return this.ghJson<(ListedPr & { mergeable: string })[]>("listOpenPrs", [
       "pr", "list",
       "--state", "open",
-      "--json", "number,headRefName,mergeable",
+      // Above gh's default of 30, so other people's PRs can't easily crowd ours out.
+      "--limit", "500",
+      "--json", "number,headRefName,isCrossRepository,mergeable",
     ]).pipe(
       Effect.map((raw) =>
         raw.flatMap((pr): Pr[] => {
-          const m = pr.headRefName.match(/issue-(\d+)$/);
-          if (!m) return [];
+          const issue = factoryIssue(pr);
+          if (issue === null) return [];
           // A CONFLICTING PR can never auto-merge; mark it so the reducer does
           // not keep the loop alive forever waiting on it (#23).
           const ciStatus: CiStatus = pr.mergeable === "CONFLICTING" ? "conflicting" : "pending";
-          return [{ issue: parseInt(m[1], 10), ciStatus, merged: false }];
+          return [{ issue, ciStatus, merged: false }];
         }),
       ),
     );
@@ -440,6 +443,16 @@ export class IssueSource {
     ]).pipe(Effect.map((r) => r.stdout.trim()));
   }
 }
+
+interface ListedPr {
+  headRefName: string;
+  isCrossRepository?: boolean;
+}
+
+/** The issue a factory PR belongs to. Anyone can open a PR from a fork under any
+ *  branch name, so only the repository's own agent branches count. */
+const factoryIssue = (pr: ListedPr): number | null =>
+  pr.isCrossRepository === false ? agentBranchIssue(pr.headRefName) : null;
 
 interface RawCheck {
   name?: string;
