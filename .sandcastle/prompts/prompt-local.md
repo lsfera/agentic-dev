@@ -1,6 +1,7 @@
 Implement this change in the repository, then commit. Use your tools now — read files, edit files, run bash. Do not just describe a plan.
 
 TASK (issue #{{ISSUE_NUMBER}}): {{ISSUE_TITLE}}
+{{RAG_HINT}}
 {{ISSUE_BODY}}
 
 MEMORY FROM PREVIOUS RUNS:

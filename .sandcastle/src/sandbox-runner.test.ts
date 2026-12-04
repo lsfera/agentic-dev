@@ -415,7 +415,44 @@ test("claude tier: ragActive=false (default) does not add an mcp hook", () => {
   }
 });
 
-test("local tier: RAG_HINT is not in promptArgs (RAG is claude-only)", () => {
+test("local tier: RAG_HINT is empty string when ragActive is false (default)", () => {
   const input = buildAgentInput({ tier: "local" }, STUB_ISSUE);
-  assert.ok(!("RAG_HINT" in input.promptArgs), "local tier must not carry RAG_HINT");
+  assert.equal(input.promptArgs["RAG_HINT"], "");
+});
+
+test("local tier: RAG_HINT carries the search hint when ragActive is true", () => {
+  const input = buildAgentInput({ tier: "local", ragActive: true }, STUB_ISSUE);
+  assert.ok(typeof input.promptArgs["RAG_HINT"] === "string", "RAG_HINT should be a string");
+  assert.match(input.promptArgs["RAG_HINT"] as string, /search_code/);
+  assert.match(input.promptArgs["RAG_HINT"] as string, /rag/);
+});
+
+test("local tier: prompt-local.md references {{RAG_HINT}}", () => {
+  const text = readFileSync(buildAgentInput({ tier: "local" }, STUB_ISSUE).promptFile, "utf8");
+  assert.ok(text.includes("{{RAG_HINT}}"), "prompt-local.md must include {{RAG_HINT}}");
+});
+
+test("local tier fixup prompt references {{RAG_HINT}}", () => {
+  const input = buildAgentInput({ tier: "local" }, STUB_ISSUE, undefined, "fix it");
+  const text = readFileSync(input.promptFile, "utf8");
+  assert.ok(text.includes("{{RAG_HINT}}"), "fixup-local.md must include {{RAG_HINT}}");
+});
+
+test("local tier: ragActive=true adds onSandboxReady hook that patches opencode config with MCP entry", () => {
+  const input = buildAgentInput({ tier: "local", ragActive: true }, STUB_ISSUE);
+  assert.ok(Array.isArray(input.onSandboxReady), "onSandboxReady should be an array");
+  const cmds = input.onSandboxReady!.map((h) => h.command).join("\n");
+  assert.match(cmds, /mcp\.rag/);
+  assert.match(cmds, /http:\/\/rag:8080\/mcp/);
+  assert.match(cmds, /remote/);
+  // must not fail the sandbox even if the patch fails
+  assert.match(cmds, /\|\| true/);
+});
+
+test("local tier: ragActive=false (default) does not add an mcp patch hook", () => {
+  const input = buildAgentInput({ tier: "local", ragActive: false }, STUB_ISSUE);
+  if (input.onSandboxReady) {
+    const cmds = input.onSandboxReady.map((h) => h.command).join("\n");
+    assert.doesNotMatch(cmds, /mcp\.rag/, "no mcp patch hook when RAG is inactive");
+  }
 });
