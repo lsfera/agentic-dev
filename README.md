@@ -423,6 +423,34 @@ The *inner* sandbox reaches the proxy differently — via `host.docker.internal:
 
 Live-verified (ADR-0023's addendum): `CLAUDE_CODE_OAUTH_TOKEN`'s subscription-OAuth flow survives being routed through the proxy — no `ANTHROPIC_API_KEY` needed for a subscription-only setup.
 
+## Code search (RAG sidecar)
+
+An opt-in compose profile starts [`agentic-rag`](https://github.com/lsfera/agentic-rag), a per-repository code index served over MCP, with its Qdrant store. The orchestrator does not use it yet. See [ADR-0035](docs/adr/0035-per-repo-rag-sidecar.md) and the [contract](docs/contract-rag.md).
+
+**Prerequisite:** Ollama on the host with the embedding model pulled:
+
+```bash
+ollama pull bge-m3
+```
+
+**Start it** from the project root:
+
+```bash
+docker compose -f .devcontainer/docker-compose.yml --profile rag up -d qdrant rag
+```
+
+No port is published to the host. From a container on `agentic-sandbox-net`, `curl -s http://rag:8080/health` reports `status: ok` and an `indexed_sha` once the first index is built, and `degraded` with a `detail` while Ollama or Qdrant cannot be reached.
+
+Run the profile for one project per Docker host: every project's sidecar answers to the name `rag` ([#255](https://github.com/lsfera/agentic-dev/issues/255)).
+
+| Env var | Default | Purpose |
+|---------|---------|---------|
+| `AGENTIC_REPO` | derived from a github.com `origin` by `.devcontainer/init.sh` | `owner/name`, part of the index name. Without it the sidecar uses the directory name. |
+| `AGENTIC_BASE_BRANCH` | `main` | The sidecar indexes `origin/<branch>`. |
+| `RAG_EMBED_URL` | `http://host.docker.internal:11434` | Ollama base URL. |
+| `RAG_EMBED_MODEL` | `bge-m3` | Embedding model. |
+| `AGENTIC_RAG_IMAGE` | the pinned release | Overrides the sidecar image. |
+
 ## Development and CI
 
 From `.sandcastle/`: `npm test` (all `src/**/*.test.ts`; the Docker integration test is skipped unless `SANDCASTLE_INTEGRATION=1`, run it with `npm run test:integration`) and `npm run typecheck` (also fails on unused locals). From the repo root: `node scripts/check-docs.mjs` verifies markdown links, ADR references and ADR status lines. CI (`.github/workflows/ci.yml`) runs the typecheck and tests, the docs check, shell-script and compose validation plus a secrets check on tracked templates, and builds all three inner Dockerfiles (without pushing).

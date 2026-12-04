@@ -97,3 +97,31 @@ test("init.sh: --dry-run omits AGENTIC_REPO when workspace has no git remote", a
   const env = await resolve(await folderNamed("no-git"));
   assert.equal(env["AGENTIC_REPO"], undefined);
 });
+
+test("init.sh: accepts the other GitHub origin forms", async () => {
+  for (const url of [
+    "ssh://git@github.com/owner/my-repo.git",
+    "https://github.com/owner/my-repo",
+    "https://github.com/owner/my-repo/",
+    "https://github.com/owner/my-repo.git/",
+    "https://user@github.com/owner/my-repo.git",
+  ]) {
+    const env = await resolveWithRemote(url);
+    assert.equal(env["AGENTIC_REPO"], "owner/my-repo", url);
+  }
+});
+
+test("init.sh: omits AGENTIC_REPO for an origin that is not a GitHub repository", async () => {
+  for (const url of [
+    "https://gitlab.com/owner/my-repo.git",
+    "https://notgithub.com/owner/my-repo.git",
+    "https://example.com/github.com/owner/my-repo.git",
+    "git@gitlab.com:owner/my-repo.git",
+    "/srv/git/my-repo.git",
+    "https://github.com/owner",
+    "https://github.com/owner/my-repo/extra",
+  ]) {
+    const env = await resolveWithRemote(url);
+    assert.equal(env["AGENTIC_REPO"], undefined, url);
+  }
+});

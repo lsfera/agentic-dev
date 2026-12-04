@@ -46,16 +46,18 @@ DEVCONTAINER_NAME="$(derive_container_name "$WORKSPACE_BASENAME")"
 LOCAL_WORKSPACE_FOLDER="$WORKSPACE_ROOT"
 WORKSPACE_FOLDER="/workspaces/${WORKSPACE_BASENAME}"
 
-# Derive AGENTIC_REPO (owner/name) from the git origin remote, unless already set.
-# A bare `docker compose up` without it still boots; the RAG sidecar falls back to
-# the dir name. Defined here so both --dry-run and the write path can use it.
+# Derive AGENTIC_REPO (owner/name) from a github.com origin remote. Any other kind
+# of remote yields nothing: a bare `docker compose up` without it still boots, and
+# the RAG sidecar falls back to the dir name.
 derive_repo_slug() {
-  local url
+  local url re
   url="$(git -C "$WORKSPACE_ROOT" remote get-url origin 2>/dev/null)" || return 1
-  # Normalize SSH (git@github.com:owner/repo.git) and HTTPS URLs.
+  url="${url%/}"
   url="${url%.git}"
-  url="${url#*github.com[:/]}"
-  printf '%s' "$url"
+  # git@github.com:o/r, ssh://git@github.com/o/r, https://[user@]github.com/o/r
+  re='^(git@github\.com:|(ssh|https)://([^/@]+@)?github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$'
+  [[ "$url" =~ $re ]] || return 1
+  printf '%s' "${BASH_REMATCH[4]}"
 }
 
 if [ "$DRY_RUN" = 1 ]; then
