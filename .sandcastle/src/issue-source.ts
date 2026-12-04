@@ -52,7 +52,14 @@ export class IssueSource {
   constructor(private readonly repo?: string) {}
 
   private fullArgs(args: string[]): string[] {
-    return this.repo ? ["-R", this.repo, ...args] : args;
+    // `gh api` has no -R flag: its repo goes in the path (apiRepo).
+    return this.repo && args[0] !== "api" ? ["-R", this.repo, ...args] : args;
+  }
+
+  /** Path prefix for `gh api`; without an explicit repo, gh fills the
+   *  placeholders from the cwd repo. */
+  private get apiRepo(): string {
+    return `repos/${this.repo ?? "{owner}/{repo}"}`;
   }
 
   /** Run `gh`, failing with a typed GhError. `op` names the call for diagnostics. */
@@ -159,7 +166,7 @@ export class IssueSource {
   private fetchNativeBlockers(n: number): Effect.Effect<number[], GhError> {
     return this.ghJson<{ number: number; state: string }[]>(
       "fetchNativeBlockers",
-      ["api", `repos/{owner}/{repo}/issues/${n}/dependencies/blocked_by`],
+      ["api", `${this.apiRepo}/issues/${n}/dependencies/blocked_by`],
     ).pipe(
       Effect.flatMap((blockers) =>
         Effect.forEach(
@@ -381,7 +388,7 @@ export class IssueSource {
       const post = (body: unknown) =>
         self.ghWithInput(
           "postPrReview",
-          ["api", `repos/{owner}/{repo}/pulls/${prInfo.number}/reviews`, "--method", "POST", "--input", "-"],
+          ["api", `${self.apiRepo}/pulls/${prInfo.number}/reviews`, "--method", "POST", "--input", "-"],
           JSON.stringify(body),
         );
 

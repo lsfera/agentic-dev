@@ -4,7 +4,7 @@
  */
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, chmodSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -160,4 +160,48 @@ test("invalid JSON from gh is a GhError, not a thrown SyntaxError", async () => 
   fakeGh("{nope");
   const err = await Effect.runPromise(new IssueSource().listReady().pipe(Effect.flip));
   assert.equal(err._tag, "GhError");
+});
+
+/** Like real gh: `api` has no -R flag. Logs every call; `api` posts succeed. */
+function fakeGhRejectingRepoFlagOnApi(log: string) {
+  writeFileSync(
+    join(dir, "gh"),
+    `#!/bin/sh
+echo "$*" >> '${log}'
+case "$*" in
+  "-R "*" api "*) echo "unknown shorthand flag: 'R' in -R" >&2; exit 1 ;;
+  *"issue list"*) echo '[{"number":7,"labels":[],"body":""}]' ;;
+  *"dependencies/blocked_by"*) echo '[{"number":3,"state":"open"}]' ;;
+  *"pr view"*) echo '{"number":40,"headRefOid":"abc"}' ;;
+  api*) cat >/dev/null; echo '{}' ;;
+  *) echo '[]' ;;
+esac
+`,
+  );
+  chmodSync(join(dir, "gh"), 0o755);
+}
+
+test("with an explicit repo, listReady reads native blockers from that repo", async () => {
+  const log = join(dir, "calls-ready.log");
+  fakeGhRejectingRepoFlagOnApi(log);
+  assert.deepEqual(await run(new IssueSource("o/r").listReady()), [{ id: 7, labels: [], blockedBy: [3] }]);
+  const calls = readFileSync(log, "utf8");
+  assert.match(calls, /^api repos\/o\/r\/issues\/7\/dependencies\/blocked_by$/m);
+  assert.match(calls, /^-R o\/r issue list /m, "other commands still take -R");
+});
+
+test("with an explicit repo, postPrReview posts a formal review to that repo", async () => {
+  const log = join(dir, "calls-review.log");
+  fakeGhRejectingRepoFlagOnApi(log);
+  await run(new IssueSource("o/r").postPrReview(7, { verdict: "changes-requested", summary: "s", comments: [] }));
+  const calls = readFileSync(log, "utf8");
+  assert.match(calls, /^api repos\/o\/r\/pulls\/40\/reviews --method POST --input -$/m);
+  assert.doesNotMatch(calls, /issue comment/, "no fallback needed");
+});
+
+test("without a repo, api calls leave the placeholders for gh to fill", async () => {
+  const log = join(dir, "calls-norepo.log");
+  fakeGhRejectingRepoFlagOnApi(log);
+  await run(new IssueSource().listReady());
+  assert.match(readFileSync(log, "utf8"), /^api repos\/\{owner\}\/\{repo\}\/issues\/7\/dependencies\/blocked_by$/m);
 });
