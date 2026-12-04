@@ -18,7 +18,7 @@ services:
     # reproducibility; to update run:
     # docker pull ghcr.io/lsfera/agentic-dev/devcontainer:latest &&
     # docker inspect --format='{{index .RepoDigests 0}}' ghcr.io/lsfera/agentic-dev/devcontainer:latest
-    image: ghcr.io/lsfera/agentic-dev/devcontainer@sha256:c56b268d4fc84c1e2c700e8f5b9d5138e5ab7914147f6e3ff517091aa4ebda7c
+    image: ghcr.io/lsfera/agentic-dev/devcontainer@sha256:b82152f82e9c366cb3ea84b44076a41f5ebebb1d30113d1ddcab70e6a990016f
     # Fallback — build locally instead of pulling:
     # build:
     #   context: .
