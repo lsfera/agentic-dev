@@ -10,6 +10,8 @@ import type { CiStatus } from "./reduce.ts";
 export const MAX_CHANGED_LINES = 300;
 export const MAX_CHANGED_FILES = 10;
 export const HIGH_RISK_LABEL = "risk:high";
+/** Auto-merges per day unless the caller configures another cap. */
+export const DEFAULT_DAILY_CAP = 5;
 
 export interface MergeFacts {
   readonly ciStatus: CiStatus;
@@ -46,6 +48,9 @@ const PROTECTED: readonly RegExp[] = [
   // release configuration
   /(^|\/)(release-plz\.toml|\.releaserc(\.[^/]+)?|release\.config\.[^/]+|\.goreleaser\.ya?ml)$/,
   /(^|\/)\.changeset\//,
+  // the factory's own machinery, and anything that defines an image
+  /^\.(claude|sandcastle|devcontainer)\//,
+  /(^|\/)(Dockerfile(\.[^/]+)?|[^/]+\.Dockerfile)$/,
 ];
 
 export const isProtectedPath = (path: string): boolean => PROTECTED.some((pattern) => pattern.test(path));
