@@ -370,3 +370,52 @@ for (const tier of ["claude", "local"] as const) {
     for (const key of Object.keys(input.promptArgs)) assert.ok(prompt.includes(`{{${key}}}`), `${key} is referenced`);
   });
 }
+
+// ─── RAG (#251) ───────────────────────────────────────────────────────────────
+
+test("claude tier: RAG_HINT is empty string when ragActive is false (default)", () => {
+  const input = buildAgentInput({ tier: "claude" }, STUB_ISSUE);
+  assert.equal(input.promptArgs["RAG_HINT"], "");
+});
+
+test("claude tier: RAG_HINT carries the search hint when ragActive is true", () => {
+  const input = buildAgentInput({ tier: "claude", ragActive: true }, STUB_ISSUE);
+  assert.ok(typeof input.promptArgs["RAG_HINT"] === "string", "RAG_HINT should be a string");
+  assert.match(input.promptArgs["RAG_HINT"] as string, /search_code/);
+  assert.match(input.promptArgs["RAG_HINT"] as string, /rag/);
+});
+
+test("claude tier: prompt-claude.md references {{RAG_HINT}}", () => {
+  const text = readFileSync(buildAgentInput({ tier: "claude" }, STUB_ISSUE).promptFile, "utf8");
+  assert.ok(text.includes("{{RAG_HINT}}"), "prompt-claude.md must include {{RAG_HINT}}");
+});
+
+test("claude fixup prompt references {{RAG_HINT}}", () => {
+  const input = buildAgentInput({ tier: "claude" }, STUB_ISSUE, undefined, "fix it");
+  const text = readFileSync(input.promptFile, "utf8");
+  assert.ok(text.includes("{{RAG_HINT}}"), "fixup-claude.md must include {{RAG_HINT}}");
+});
+
+test("claude tier: ragActive=true adds onSandboxReady hook with claude mcp add", () => {
+  const input = buildAgentInput({ tier: "claude", ragActive: true }, STUB_ISSUE);
+  assert.ok(Array.isArray(input.onSandboxReady), "onSandboxReady should be an array");
+  const cmds = input.onSandboxReady!.map((h) => h.command).join("\n");
+  assert.match(cmds, /claude mcp add/);
+  assert.match(cmds, /rag/);
+  assert.match(cmds, /http:\/\/rag:8080\/mcp/);
+  // must not fail the sandbox even if the command fails
+  assert.match(cmds, /\|\| true/);
+});
+
+test("claude tier: ragActive=false (default) does not add an mcp hook", () => {
+  const input = buildAgentInput({ tier: "claude", ragActive: false }, STUB_ISSUE);
+  if (input.onSandboxReady) {
+    const cmds = input.onSandboxReady.map((h) => h.command).join("\n");
+    assert.doesNotMatch(cmds, /claude mcp add/, "no mcp add hook when RAG is inactive");
+  }
+});
+
+test("local tier: RAG_HINT is not in promptArgs (RAG is claude-only)", () => {
+  const input = buildAgentInput({ tier: "local" }, STUB_ISSUE);
+  assert.ok(!("RAG_HINT" in input.promptArgs), "local tier must not carry RAG_HINT");
+});

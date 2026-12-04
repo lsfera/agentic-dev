@@ -425,7 +425,7 @@ Live-verified (ADR-0023's addendum): `CLAUDE_CODE_OAUTH_TOKEN`'s subscription-OA
 
 ## Code search (RAG sidecar)
 
-An opt-in compose profile starts [`agentic-rag`](https://github.com/lsfera/agentic-rag), a per-repository code index served over MCP, with its Qdrant store. The orchestrator does not use it yet. See [ADR-0035](docs/adr/0035-per-repo-rag-sidecar.md) and the [contract](docs/contract-rag.md).
+An opt-in compose profile starts [`agentic-rag`](https://github.com/lsfera/agentic-rag), a per-repository code index served over MCP, with its Qdrant store. When `AGENTIC_RAG=1` and the sidecar is healthy, each claude-tier sandbox gets the `rag` MCP server registered and a prompt hint to use `search_code` before broad grepping. See [ADR-0035](docs/adr/0035-per-repo-rag-sidecar.md) and the [contract](docs/contract-rag.md).
 
 **Prerequisite:** Ollama on the host with the embedding model pulled:
 
@@ -445,6 +445,8 @@ Run the profile for one project per Docker host: every project's sidecar answers
 
 | Env var | Default | Purpose |
 |---------|---------|---------|
+| `AGENTIC_RAG` | `0` (off) | Set to `1` to enable RAG for claude-tier sandboxes. The gate is evaluated before each sandbox: the sidecar must be reachable and healthy (contract version 1). Fails open — unreachable or misconfigured means "run without RAG". |
+| `AGENTIC_RAG_BASE_URL` | `http://rag:8080` | Override the health-check base URL for the orchestrator (tests, unusual setups). Sandboxes always use `http://rag:8080/mcp`. |
 | `AGENTIC_REPO` | derived from a github.com `origin` by `.devcontainer/init.sh` | `owner/name`, part of the index name. Without it the sidecar uses the directory name. |
 | `AGENTIC_BASE_BRANCH` | `main` | The sidecar indexes `origin/<branch>`. |
 | `RAG_EMBED_URL` | `http://host.docker.internal:11434` | Ollama base URL. |
