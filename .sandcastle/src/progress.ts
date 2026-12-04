@@ -15,17 +15,60 @@ import { findSecrets, type KnownSecret } from "./secret-scan.ts";
 export const MAX_PROGRESS_CHARS = 160;
 export const HEARTBEAT_MS = 60_000;
 
+// Tool names that sandcastle already emits as typed toolCall events — skip them in raw parsing to avoid double-reporting.
+const SANDCASTLE_KNOWN_TOOLS = new Set(["Bash", "WebSearch", "WebFetch", "Agent", "Skill"]);
+
+/**
+ * Extract the first MCP (or other non-sandcastle-known) tool call from a raw
+ * Claude stream JSON line.  Returns null for non-matching lines.
+ */
+function parseMcpToolCallFromRaw(line: string): { name: string; formattedArgs: string } | null {
+  if (!line.startsWith("{")) return null;
+  let obj: unknown;
+  try { obj = JSON.parse(line); } catch { return null; }
+  if (typeof obj !== "object" || obj === null) return null;
+  const { type, message } = obj as Record<string, unknown>;
+  if (type !== "assistant" || typeof message !== "object" || message === null) return null;
+  const { content } = message as Record<string, unknown>;
+  if (!Array.isArray(content)) return null;
+  for (const block of content) {
+    if (typeof block !== "object" || block === null) continue;
+    const { type: bt, name, input } = block as Record<string, unknown>;
+    if (bt !== "tool_use" || typeof name !== "string" || SANDCASTLE_KNOWN_TOOLS.has(name)) continue;
+    return { name, formattedArgs: formatMcpInput(input) };
+  }
+  return null;
+}
+
+function formatMcpInput(input: unknown): string {
+  if (typeof input !== "object" || input === null) return String(input ?? "");
+  const firstStr = Object.values(input as Record<string, unknown>).find((v) => typeof v === "string");
+  if (firstStr !== undefined) return firstStr as string;
+  return JSON.stringify(input);
+}
+
 /** Pure: the stdout line for one agent stream event, or null when there is nothing to show. */
 export function formatProgress(label: string, event: AgentStreamEvent, known: readonly KnownSecret[]): string | null {
-  if (event.type === "raw") return null;
-  const body = event.type === "toolCall" ? `${event.name}: ${event.formattedArgs}` : event.message;
+  let body: string;
+  let scanExtra = "";
+  if (event.type === "raw") {
+    const call = parseMcpToolCallFromRaw(event.line);
+    if (call === null) return null;
+    body = `${call.name}: ${call.formattedArgs}`;
+    // Scan the full raw JSON too — formattedArgs captures only the first string field.
+    scanExtra = `\n${event.line}`;
+  } else if (event.type === "toolCall") {
+    body = `${event.name}: ${event.formattedArgs}`;
+  } else {
+    body = event.message;
+  }
   const flat = stripVTControlCharacters(body)
     // Line breaks, other control characters and invisible format characters.
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ")
     .trim();
   if (!flat) return null;
   // Scan everything before cutting: a shortened secret would no longer match.
-  if (findSecrets(`${body}\n${flat}`, known).length > 0) return `[${label}] (withheld: possible secret)`;
+  if (findSecrets(`${body}\n${flat}${scanExtra}`, known).length > 0) return `[${label}] (withheld: possible secret)`;
   const shown = flat.length > MAX_PROGRESS_CHARS ? `${flat.slice(0, MAX_PROGRESS_CHARS)}…` : flat;
   return `[${label}] ${shown}`;
 }

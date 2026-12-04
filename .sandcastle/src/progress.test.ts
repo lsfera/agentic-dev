@@ -15,10 +15,42 @@ test("a tool call becomes one labelled line", () => {
   assert.equal(formatProgress("#7 implement", tool("bash", "cargo test"), []), "[#7 implement] bash: cargo test");
 });
 
-test("agent text is reported, raw stream lines and blank text are not", () => {
+test("agent text is reported, non-MCP raw stream lines and blank text are not", () => {
   assert.equal(formatProgress("#7 implement", text("Reading the code"), []), "[#7 implement] Reading the code");
   assert.equal(formatProgress("#7 implement", { type: "raw", line: "{}", ...at }, []), null);
+  assert.equal(formatProgress("#7 implement", { type: "raw", line: "not json", ...at }, []), null);
+  assert.equal(formatProgress("#7 implement", { type: "raw", line: '{"type":"system"}', ...at }, []), null);
   assert.equal(formatProgress("#7 implement", text(" \n "), []), null);
+});
+
+const mcpRawLine = (name: string, input: Record<string, unknown>) =>
+  JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name, input }] } });
+
+test("a raw line with an MCP tool call produces a progress line", () => {
+  const line = mcpRawLine("mcp__rag__search_code", { query: "find the auth middleware" });
+  assert.equal(
+    formatProgress("#7 implement", { type: "raw", line, ...at }, []),
+    "[#7 implement] mcp__rag__search_code: find the auth middleware",
+  );
+});
+
+test("a raw line for a known tool (Bash) is not double-reported", () => {
+  const line = mcpRawLine("Bash", { command: "echo hello" });
+  assert.equal(formatProgress("#7 implement", { type: "raw", line, ...at }, []), null);
+});
+
+test("an MCP tool call with no string input values formats the input as JSON", () => {
+  const line = mcpRawLine("mcp__rag__list_files", { max: 10 });
+  assert.equal(
+    formatProgress("#7 implement", { type: "raw", line, ...at }, []),
+    '[#7 implement] mcp__rag__list_files: {"max":10}',
+  );
+});
+
+test("an MCP tool call raw line containing a secret is withheld", () => {
+  const known = [{ name: "GH_TOKEN", value: "s3cret-value-123" }];
+  const line = mcpRawLine("mcp__rag__search_code", { query: "s3cret-value-123" });
+  assert.equal(formatProgress("#7 implement", { type: "raw", line, ...at }, known), "[#7 implement] (withheld: possible secret)");
 });
 
 test("agent output cannot forge lines or drive the terminal", () => {
