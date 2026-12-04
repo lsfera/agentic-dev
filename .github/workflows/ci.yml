@@ -61,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dockerfile: [Dockerfile, Dockerfile.opencode, Dockerfile.dotnet]
+        dockerfile: [Dockerfile, Dockerfile.opencode, Dockerfile.dotnet, Dockerfile.rust]
     steps:
       - uses: actions/checkout@v7
       - name: Build ${{ matrix.dockerfile }} (no push)

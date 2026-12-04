@@ -17,6 +17,7 @@ on:
     paths:
       - ".sandcastle/docker/Dockerfile"
       - ".sandcastle/docker/Dockerfile.opencode"
+      - ".sandcastle/docker/Dockerfile.rust"
       - ".github/workflows/publish-images.yml"
   workflow_dispatch:
 
@@ -38,6 +39,9 @@ jobs:
           # Local (opencode/Ollama) tier image → SANDCASTLE_OPENCODE_IMAGE.
           - variant: sandbox-opencode
             dockerfile: Dockerfile.opencode
+          # Claude tier for Rust target projects → SANDCASTLE_IMAGE.
+          - variant: sandbox-rust
+            dockerfile: Dockerfile.rust
     steps:
       - uses: actions/checkout@v7
 

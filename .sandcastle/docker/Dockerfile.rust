@@ -1,0 +1,43 @@
+FROM rust:1.100.1-bookworm@sha256:49b7b30d7c9511319995d1d5f6ad7a1859588064d6d8cb67dac487c548d71d86
+
+# Lean inner image for Rust target projects (ADR-0002, ADR-0024), from the
+# official Rust image, which already carries git, curl and a C toolchain. No
+# `gh` and no SSH mount, like the other sandbox images.
+
+# The official image installs the minimal profile: add the tools a Rust CI runs.
+# Keep CARGO_HOME and RUSTUP_HOME writable for the non-root agent below.
+RUN rustup component add clippy rustfmt \
+  && chmod -R a+w "$CARGO_HOME" "$RUSTUP_HOME"
+# A login shell resets PATH from /etc/profile and would lose cargo.
+RUN echo 'export PATH="/usr/local/cargo/bin:$PATH"' > /etc/profile.d/cargo.sh
+
+# Identifying label — lets the orchestrator find and sweep containers from this
+# image with `docker ps --filter label=agentic.sandbox=1` on startup/shutdown.
+LABEL "agentic.sandbox"="1"
+
+# Project dimension (#40) — scopes the orphan sweep so concurrent projects don't
+# reap each other's in-flight sandboxes. Pass `--build-arg AGENTIC_PROJECT=<name>`
+# per project; the empty default marks the image as unowned.
+ARG AGENTIC_PROJECT=""
+LABEL "agentic.sandbox.project"="${AGENTIC_PROJECT}"
+
+# Build-args for UID/GID alignment, as in the default Dockerfile. The Rust image
+# has no non-root user, so create one.
+ARG AGENT_UID=1000
+ARG AGENT_GID=1000
+RUN groupadd -o -g $AGENT_GID agent && useradd -o -u $AGENT_UID -g $AGENT_GID -d /home/agent -m -s /bin/bash agent
+USER ${AGENT_UID}:${AGENT_GID}
+
+# Claude Code CLI — the agent the orchestrator drives via claudeCode().
+# Native installer pinned to an exact version (AC-20); Renovate bumps it via
+# the customManagers rule in renovate.json, following the npm 'stable' dist-tag.
+# renovate: datasource=npm depName=@anthropic-ai/claude-code
+ARG CLAUDE_CODE_VERSION=2.1.332
+RUN curl -fsSL https://claude.ai/install.sh | bash -s ${CLAUDE_CODE_VERSION}
+ENV PATH="/home/agent/.local/bin:$PATH"
+
+WORKDIR /home/agent
+
+# In branch/worktree mode sandcastle bind-mounts the git worktree at
+# /home/agent/workspace and sets it as the working directory at container start.
+ENTRYPOINT ["sleep", "infinity"]
