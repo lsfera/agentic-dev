@@ -286,6 +286,29 @@ export const ensureLifecycleLabels = (repo?: string): Effect.Effect<void> => {
   );
 };
 
+/**
+ * Create a rescue branch `agent/rescue/issue-<N>-<shortSha>` pointing at the
+ * current tip of `agent/issue-N`. Used when a push or PR creation fails after
+ * all retries: the rescue branch preserves the finished commits across the next
+ * attempt's `resetAgentBranchEffect` call (#237).
+ *
+ * Uses `--force` so a re-run with the same sha is idempotent. Returns the
+ * rescue branch name. Fails if the source branch does not exist.
+ */
+export const createRescueBranchEffect = (issueId: number, gitRun: GitRun): Effect.Effect<string, unknown> => {
+  const branch = `agent/issue-${issueId}`;
+  const git = (args: string[]) => Effect.tryPromise({ try: () => gitRun(args), catch: (e) => e });
+  return git(["rev-parse", `refs/heads/${branch}`]).pipe(
+    Effect.map((r) => String((r as { stdout?: unknown })?.stdout ?? "").trim().slice(0, 7)),
+    Effect.flatMap((shortSha) => {
+      const rescueBranch = `agent/rescue/issue-${issueId}-${shortSha}`;
+      return git(["branch", "-f", rescueBranch, branch]).pipe(
+        Effect.map(() => rescueBranch),
+      );
+    }),
+  );
+};
+
 /** Promise facades — the stable, test-facing API over the Effect cores above. */
 export const resetAgentBranch = (issueId: number, gitRun: GitRun): Promise<void> =>
   Effect.runPromise(resetAgentBranchEffect(issueId, gitRun));
@@ -298,3 +321,5 @@ export const sweepOrphanedSandboxes = (exec?: ShellExec, project?: string): Prom
   Effect.runPromise(sweepOrphanedSandboxesEffect(exec, project));
 export const ensureSandboxNetwork = (name?: string, mtu?: string, exec?: ShellExec): Promise<boolean> =>
   Effect.runPromise(ensureSandboxNetworkEffect(name, mtu, exec));
+export const createRescueBranch = (issueId: number, gitRun: GitRun): Promise<string> =>
+  Effect.runPromise(createRescueBranchEffect(issueId, gitRun));

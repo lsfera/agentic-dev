@@ -20,6 +20,7 @@ import type { GitRun } from "./infra.ts";
 import type { ReviewOutput } from "./reduce.ts";
 import { parseEnvValue } from "./review-snapshot.ts";
 import { findSecrets, type KnownSecret } from "./secret-scan.ts";
+import { withRetry } from "./retry.ts";
 
 /** Hidden marker on the issue comment that records a blocked push. */
 export const SECRET_BLOCKED_MARKER = "<!-- agentic:secret-blocked -->";
@@ -98,6 +99,10 @@ export function sanitizeReviewOutput(output: ReviewOutput | null, known: readonl
  * Scan, then push only if clean. On a hit: nothing is pushed, `comment` gets
  * secretBlockedComment (kinds only), and the kinds are returned. Fails closed:
  * a scan error rejects before any push.
+ *
+ * The scan runs before every push attempt. `maxAttempts` controls how many
+ * times a failing push (not a secret hit) is retried with exponential backoff
+ * (#237). Defaults to 1 (no retry); callers opt in by passing maxAttempts > 1.
  */
 export async function pushUnlessSecrets(opts: {
   gitRun: GitRun;
@@ -105,14 +110,23 @@ export async function pushUnlessSecrets(opts: {
   branch: string;
   known: readonly KnownSecret[];
   comment: (body: string) => Promise<unknown>;
+  maxAttempts?: number;
+  sleep?: (ms: number) => Promise<void>;
 }): Promise<{ pushed: true } | { pushed: false; kinds: string[] }> {
-  const kinds = await scanBranchForSecrets(opts.gitRun, opts.baseRef, opts.branch, opts.known);
-  if (kinds.length > 0) {
-    await opts.comment(secretBlockedComment(kinds, opts.branch)).catch((err) =>
-      console.error(`[secret-guard] could not post the secret-blocked comment:`, err),
-    );
-    return { pushed: false, kinds };
-  }
-  await opts.gitRun(["push", "origin", opts.branch]);
-  return { pushed: true };
+  const { maxAttempts = 1, sleep, gitRun, baseRef, branch, known, comment } = opts;
+  return withRetry(
+    async () => {
+      const kinds = await scanBranchForSecrets(gitRun, baseRef, branch, known);
+      if (kinds.length > 0) {
+        await comment(secretBlockedComment(kinds, branch)).catch((err) =>
+          console.error(`[secret-guard] could not post the secret-blocked comment:`, err),
+        );
+        // Return (not throw) so the retry loop does not fire for secret hits.
+        return { pushed: false as const, kinds };
+      }
+      await gitRun(["push", "origin", branch]);
+      return { pushed: true as const };
+    },
+    { maxAttempts, sleep, label: `push ${branch}` },
+  );
 }
