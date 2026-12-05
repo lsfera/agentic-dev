@@ -185,7 +185,8 @@ export function tokenFailedComment(reason: string, branch?: string): string {
     `**The orchestrator could not get a GitHub App token: ${reason}.**`,
     "",
     branch
-      ? `Nothing was pushed. The branch \`${branch}\` is kept locally.`
+      ? `Nothing was pushed. The commits are on the local branch \`${branch}\` in the orchestrator's checkout, ` +
+        "and are lost if that checkout is deleted. Check them for secrets before pushing them yourself."
       : "The agent had not started yet, so no work was lost.",
     "The orchestrator is stopping; this issue is left for a human and no retry was used.",
     "Fix the App or its key (see docs/github-token.md), then restart and re-label this issue `ready-for-agent`.",

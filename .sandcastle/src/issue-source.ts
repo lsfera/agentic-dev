@@ -428,7 +428,8 @@ export class IssueSource {
   }
 
   /** Open a PR for an already-pushed head branch. Returns the PR URL.
-   *  If a PR for this branch already exists, returns its URL (#237). */
+   *  If this repository already has an open PR from that branch into that base,
+   *  returns its URL (#237). Fork PRs under the same branch name never count. */
   openPr(opts: {
     head: string;
     base: string;
@@ -445,15 +446,15 @@ export class IssueSource {
 
     return tryCreate.pipe(
       Effect.catch((createErr) =>
-        // If a PR for this branch already exists, treat it as a success (#237).
-        this.ghJson<{ url: string }[]>("openPr:findExisting", [
-          "pr", "list", "--head", opts.head, "--state", "open", "--json", "url",
+        // `--head` also matches forks' branches, so check where each PR comes from.
+        this.ghJson<{ url: string; isCrossRepository?: boolean }[]>("openPr:findExisting", [
+          "pr", "list", "--head", opts.head, "--base", opts.base, "--state", "open",
+          "--json", "url,isCrossRepository",
         ]).pipe(
-          Effect.flatMap((prs) =>
-            prs.length > 0
-              ? Effect.succeed(prs[0].url)
-              : Effect.fail(createErr as GhError)
-          ),
+          Effect.flatMap((prs) => {
+            const own = prs.find((pr) => pr.isCrossRepository === false);
+            return own ? Effect.succeed(own.url) : Effect.fail(createErr as GhError);
+          }),
           Effect.catch(() => Effect.fail(createErr as GhError)),
         ),
       ),

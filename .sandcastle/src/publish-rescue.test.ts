@@ -189,7 +189,7 @@ test("createRescueBranchEffect: force-updates an existing rescue branch", async 
 test("openPr: returns existing PR URL when gh pr create fails and PR exists", async () => {
   fakeGhRouted({
     "pr create": null, // fail
-    "pr list": '[{"url":"https://github.com/o/r/pull/42"}]',
+    "pr list": '[{"url":"https://github.com/o/r/pull/42","isCrossRepository":false}]',
   });
   const url = await Effect.runPromise(new IssueSource().openPr({
     head: "agent/issue-7", base: "main", title: "test", body: "body",

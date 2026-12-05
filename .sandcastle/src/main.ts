@@ -415,43 +415,18 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       { discard: true },
     );
 
-  // A fix-up round: continue the PR branch in a fresh sandbox and push the
-  // result through the same secret scan as an implementation.
+  // A fix-up round runs with the RAG gate evaluated just before its sandbox starts (fails open).
   const runFixup = (n: number, brief: string): Effect.Effect<FixupResult> =>
-    Effect.gen(function* () {
-      yield* refreshBaseEffect(base, gitGuard.run);
-      yield* syncAgentBranchEffect(n, gitGuard.run);
-      const issue = yield* issues.get(n);
-      const memoryContext = yield* readMemoryContextEffect(issues);
-      // Evaluate the RAG gate just before this fix-up sandbox starts (fails open).
-      const ragActive = yield* Effect.promise(evalRagGate);
-      const issueFixupRunner = new SandboxRunner({ ...fixupRunnerOptions, ragActive });
-      const outcome = yield* issueFixupRunner.runIssue(issue, memoryContext, brief);
-      if (outcome.commits.length === 0) return { result: "failed", reason: "no commits" } as const;
-      const pushed = yield* Effect.tryPromise(() =>
-        pushUnlessSecrets({
-          gitRun: gitGuard.run,
-          baseRef: `origin/${base}`,
-          branch: outcome.branch,
-          known: knownSecrets,
-          comment: (body) => Effect.runPromise(issues.comment(n, `During a fix-up of the open PR:\n\n${body}`)),
-          maxAttempts: 4,
-        }),
-      ).pipe(
-        // Fix-up push failed after all retries — preserve commits (#237).
-        Effect.tapError(() =>
-          createRescueBranchEffect(n, gitGuard.run).pipe(
-            Effect.flatMap((rb) =>
-              issues.comment(n, rescueComment(rb)).pipe(
-                orLog(`[${mode}] #${n} fix-up: could not post rescue comment:`),
-              ),
-            ),
-            orLog(`[${mode}] #${n} fix-up: could not create rescue branch after push failure:`),
-          ),
-        ),
-      );
-      return pushed.pushed ? ({ result: "pushed" } as const) : ({ result: "blocked" } as const);
-    }).pipe(Effect.catch((err) => Effect.succeed({ result: "failed", reason: String(causeOf(err)) } as const)));
+    fixupIssue(n, brief, {
+      issues,
+      runner: Effect.promise(evalRagGate).pipe(
+        Effect.map((ragActive) => new SandboxRunner({ ...fixupRunnerOptions, ragActive })),
+      ),
+      base,
+      mode,
+      gitGuard,
+      knownSecrets,
+    });
 
   const pipeline = createPipeline({
     policy,
@@ -880,9 +855,80 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
 });
 
 /** Issue comment posted when publishing fails and commits are rescued (#237). */
-const rescueComment = (rescueBranch: string): string =>
-  `Publishing failed after retries. The finished commits are preserved on \`${rescueBranch}\` and will survive the next attempt. ` +
-  `The next attempt will start fresh from the base branch.`;
+const rescueComment = (rescueBranch: string, next: string): string =>
+  `Publishing failed after retries. The finished commits are kept on the local branch \`${rescueBranch}\` ` +
+  `in the orchestrator's checkout. That branch is not pushed, and is lost if the checkout is deleted. ` +
+  `Check it for secrets before pushing it yourself. ${next}`;
+
+const NEXT_ATTEMPT = "The next attempt starts fresh from the base branch.";
+const NEXT_FIXUP = "The next fix-up starts from the PR branch as it is on GitHub.";
+
+/** Copy `agent/issue-N` to a rescue branch. Best effort: undefined when it cannot be made. */
+const rescueCommits = (n: number, gitGuard: GitGuard, mode: Mode): Effect.Effect<string | undefined> =>
+  createRescueBranchEffect(n, gitGuard.run).pipe(
+    Effect.catch((err) =>
+      Effect.sync(() => {
+        console.error(`[${mode}] #${n} could not create a rescue branch:`, causeOf(err));
+        return undefined;
+      }),
+    ),
+  );
+
+/** Rescue the commits and say on the issue where they are. */
+const rescueAndReport = (n: number, issues: IssueSource, gitGuard: GitGuard, mode: Mode, next: string): Effect.Effect<void> =>
+  rescueCommits(n, gitGuard, mode).pipe(
+    Effect.flatMap((branch) =>
+      branch === undefined
+        ? Effect.void
+        : issues.comment(n, rescueComment(branch, next)).pipe(
+            orLog(`[${mode}] #${n} could not post the rescue comment for ${branch}:`),
+          ),
+    ),
+  );
+
+type Sleep = (ms: number) => Promise<void>;
+
+/** A fix-up round: continue the PR branch in a fresh sandbox and push the
+ *  result through the same secret scan as an implementation. */
+export const fixupIssue = (
+  n: number,
+  brief: string,
+  deps: {
+    readonly issues: IssueSource;
+    readonly runner: Effect.Effect<Pick<SandboxRunner, "runIssue">>;
+    readonly base: string;
+    readonly mode: Mode;
+    readonly gitGuard: GitGuard;
+    readonly knownSecrets: readonly KnownSecret[];
+    readonly sleep?: Sleep;
+  },
+): Effect.Effect<FixupResult> => {
+  const { issues, base, mode, gitGuard, knownSecrets, sleep } = deps;
+  return Effect.gen(function* () {
+    yield* refreshBaseEffect(base, gitGuard.run);
+    yield* syncAgentBranchEffect(n, gitGuard.run);
+    const issue = yield* issues.get(n);
+    const memoryContext = yield* readMemoryContextEffect(issues);
+    const runner = yield* deps.runner;
+    const outcome = yield* runner.runIssue(issue, memoryContext, brief);
+    if (outcome.commits.length === 0) return { result: "failed", reason: "no commits" } as const;
+    const pushed = yield* Effect.tryPromise(() =>
+      pushUnlessSecrets({
+        gitRun: gitGuard.run,
+        baseRef: `origin/${base}`,
+        branch: outcome.branch,
+        known: knownSecrets,
+        comment: (body) => Effect.runPromise(issues.comment(n, `During a fix-up of the open PR:\n\n${body}`)),
+        maxAttempts: 4,
+        sleep,
+      }),
+    ).pipe(
+      // The next fix-up resets the local branch to the remote one (#237).
+      Effect.tapError(() => rescueAndReport(n, issues, gitGuard, mode, NEXT_FIXUP)),
+    );
+    return pushed.pushed ? ({ result: "pushed" } as const) : ({ result: "blocked" } as const);
+  }).pipe(Effect.catch((err) => Effect.succeed({ result: "failed", reason: String(causeOf(err)) } as const)));
+};
 
 /** processIssue outcome when the agent's branch carried secrets (#183). */
 interface SecretBlocked {
@@ -895,15 +941,16 @@ interface TokenFailed {
   readonly branch?: string;
 }
 
-const processIssue = (
+export const processIssue = (
   n: number,
   issues: IssueSource,
-  runner: SandboxRunner,
+  runner: Pick<SandboxRunner, "runIssue">,
   base: string,
   repoRoot: string,
   mode: Mode,
   gitGuard: GitGuard,
   knownSecrets: readonly KnownSecret[],
+  sleep?: Sleep,
 ): Effect.Effect<(Pr & { prNumber?: number }) | SecretBlocked | TokenFailed | null, GhError | ShellError | SandboxError> =>
   Effect.gen(function* () {
     const issue = yield* issues.get(n);
@@ -969,6 +1016,7 @@ const processIssue = (
           known: knownSecrets,
           comment: (body) => Effect.runPromise(issues.comment(n, body)),
           maxAttempts: 4,
+          sleep,
         }).catch((e: unknown) => {
           if (e instanceof TokenMintError) return { tokenFailed: e.message } as const;
           throw e;
@@ -976,18 +1024,13 @@ const processIssue = (
       catch: (cause) => new ShellError({ command: `git push ${gitGuard.trustedUrl} ${outcome.branch}`, cause }),
     }).pipe(
       // Push failed after all retries — preserve commits on a rescue branch (#237).
-      Effect.tapError(() =>
-        createRescueBranchEffect(n, gitGuard.run).pipe(
-          Effect.flatMap((rb) =>
-            issues.comment(n, rescueComment(rb)).pipe(
-              orLog(`[${mode}] #${n} could not post rescue comment after push failure:`),
-            ),
-          ),
-          orLog(`[${mode}] #${n} could not create rescue branch after push failure:`),
-        ),
-      ),
+      Effect.tapError(() => rescueAndReport(n, issues, gitGuard, mode, NEXT_ATTEMPT)),
     );
-    if ("tokenFailed" in pushed) return { tokenFailed: pushed.tokenFailed, branch: outcome.branch };
+    if ("tokenFailed" in pushed) {
+      // Re-claiming the issue deletes agent/issue-N: the token-failure comment names the copy.
+      const rescued = yield* rescueCommits(n, gitGuard, mode);
+      return { tokenFailed: pushed.tokenFailed, branch: rescued ?? outcome.branch };
+    }
     if (!pushed.pushed) {
       console.error(
         `[${mode}] #${n} push BLOCKED: ${outcome.branch} contains secret material (${pushed.kinds.join(", ")}). ` +
@@ -1006,7 +1049,7 @@ const processIssue = (
           `Implemented autonomously by the AFK orchestrator in an isolated, ` +
           `git-isolated sandbox.\n\nCommits: ${shas}`,
       }),
-      { label: `gh pr create for #${n}` },
+      { label: `gh pr create for #${n}`, sleep },
     ).pipe(
       // PR creation failed after all retries — log and rescue commits locally (#237).
       Effect.tapError((err) =>
@@ -1015,21 +1058,13 @@ const processIssue = (
             `[${mode}] #${n} gh pr create failed — branch ${outcome.branch} is pushed but has no PR:`,
             causeOf(err),
           ),
-        ).pipe(
-          Effect.andThen(
-            createRescueBranchEffect(n, gitGuard.run).pipe(
-              Effect.flatMap((rb) =>
-                issues.comment(n, rescueComment(rb)).pipe(
-                  orLog(`[${mode}] #${n} could not post rescue comment after PR creation failure:`),
-                ),
-              ),
-              orLog(`[${mode}] #${n} could not create rescue branch after PR creation failure:`),
-            ),
-          ),
-        ),
+        ).pipe(Effect.andThen(rescueAndReport(n, issues, gitGuard, mode, NEXT_ATTEMPT))),
       ),
     );
-    yield* issues.comment(n, `Implemented in an isolated sandbox; opened ${prUrl}.`);
+    // The PR exists: failing the attempt here would delete its branch on the retry.
+    yield* issues.comment(n, `Implemented in an isolated sandbox; opened ${prUrl}.`).pipe(
+      orLog(`[${mode}] #${n} could not comment with the PR link:`),
+    );
     console.log(`[${mode}] #${n} → ${prUrl}`);
     const prNumberMatch = prUrl.match(/\/pull\/(\d+)/);
     return {
