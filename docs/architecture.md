@@ -110,7 +110,7 @@ flowchart TD
 
 ## Optional subsystems
 
-- **Code search**: opt-in RAG sidecar (`agentic-rag` + Qdrant) via a compose profile; with `AGENTIC_RAG=1` sandboxes get its MCP tools and it is reindexed after merges (ADR-0035, `docs/contract-rag.md`). Each repo gets a unique sidecar hostname (`rag-<name>-<8hex>`, derived by `init.sh` and stored in `AGENTIC_RAG_HOST`), so multiple repos can run sidecars on the same Docker host.
+- **Code search**: opt-in RAG sidecar (`agentic-rag` + Qdrant) via a compose profile; with `AGENTIC_RAG=1` sandboxes get its MCP tools and it is reindexed after merges (ADR-0035, `docs/contract-rag.md`). `.devcontainer/rag.sh` runs it under a per-repository host name (`AGENTIC_RAG_HOST`) and Compose project, so several repositories can share a Docker host.
 - **Cross-run memory**: pinned `agent:memory` issue, category-filtered and injected into prompts (ADR-0022).
 - **Context compression**: opt-in headroom proxy via a compose profile (ADR-0023).
 - **Local tier**: opencode + host Ollama (`afk local [model]`) (README, ADR-0019).
@@ -123,13 +123,15 @@ Both sidecars are off unless their compose profile is started.
 flowchart LR
     subgraph defnet["devcontainer-network"]
         dev["Outer devcontainer<br/>(orchestrator)"]
-        qdrant[("qdrant")]
         headroom["headroom<br/>profile: headroom"]
     end
     subgraph sbnet["agentic-sandbox-net (MTU 1400)"]
         sb["Agentic sandbox"]
     end
-    rag["rag (agentic-rag)<br/>profile: rag, alias: rag-&lt;name&gt;-&lt;8hex&gt;<br/>on both networks"]
+    rag["rag (agentic-rag)<br/>profile: rag, alias: rag-&lt;name&gt;-&lt;8hex&gt;<br/>on all three networks"]
+    subgraph storenet["rag-store (per Compose project)"]
+        qdrant[("qdrant")]
+    end
     ollama["Ollama on the host"]
 
     dev -->|"/health, /reindex"| rag

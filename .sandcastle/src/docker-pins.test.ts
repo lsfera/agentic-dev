@@ -277,3 +277,12 @@ test("the Rust sandbox image ships clippy and rustfmt, and is built by CI and pu
   assert.match(workflow("publish-images.yml"), /- variant: sandbox-rust\n\s+dockerfile: Dockerfile\.rust/);
   assert.match(workflow("publish-images.yml"), /- "\.sandcastle\/docker\/Dockerfile\.rust"/);
 });
+
+test("qdrant is reachable only on the project's own network (#255)", () => {
+  const content = readFile(composeFile);
+  const service = /^ {2}qdrant:\n((?: {4,}.*\n)+)/m.exec(content)?.[1] ?? "";
+  assert.match(service, /networks:\n(?: *#.*\n)* {6}rag-store:\n {8}aliases: \[rag-qdrant\]/);
+  assert.doesNotMatch(service, /default|agentic-sandbox-net:/);
+  assert.match(content, /QDRANT_URL: http:\/\/rag-qdrant:6334/);
+  assert.match(content, /^ {2}rag-store: \{\}$/m);
+});

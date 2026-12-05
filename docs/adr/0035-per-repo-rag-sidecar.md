@@ -24,7 +24,7 @@ Add `qdrant` and `rag` services to `.devcontainer/docker-compose.yml` under the
 `rag` compose profile. A plain `docker compose up` is unaffected; opting in is:
 
 ```sh
-docker compose --profile rag up -d
+.devcontainer/rag.sh up
 ```
 
 Both services, all networks, and the `qdrant-data` volume are gated on the `rag`
@@ -57,27 +57,34 @@ for a reindex after a PR merges. Every failure leaves the run going without RAG.
 
 ## Consequences
 
-- `docker compose --profile rag up` starts the RAG sidecar next to the devcontainer.
+- `.devcontainer/rag.sh up` starts the RAG sidecar next to the devcontainer.
 - Ollama must have `bge-m3` pulled on the host before the sidecar can index.
 - The MTU option on `agentic-sandbox-net` matches ADR-0013 (1400).
 - The orchestrator gains a new env var (`AGENTIC_REPO`) that is benign when empty.
 
-## Amendment: per-repo hostname (#255, 2026-12-05)
+## Amendment: one sidecar per repository on a shared host (#255, 2026-12-05)
 
-**Problem**: two repos both ran `docker compose --profile rag up`, ending up in the same
-Compose project (`devcontainer`). Their sidecars shared the name `rag` and the volume
-`devcontainer_qdrant-data`, so starting the second one recreated the first's containers.
+**Problem**: two repositories that started the profile both landed in the Compose project
+`devcontainer`. Their sidecars shared the name `rag` and the volume
+`devcontainer_qdrant-data`, so starting the second recreated the first.
 
-**Decision**: each repo gets a unique sidecar hostname and Compose project.
+**Decision**:
 
-- `init.sh` derives `AGENTIC_RAG_HOST = rag-<repo-name>-<first-8-hex-sha256-of-lowercase-owner/name>`
-  and writes it to `.devcontainer/.env` via `ensure_env` (skips if already set, so manual
-  overrides are preserved). It also writes `COMPOSE_PROJECT_NAME = DEVCONTAINER_NAME` via
-  `upsert_env`, making each repo's rag volume unique.
-- Both networks carry the alias `${AGENTIC_RAG_HOST:-rag}`, and `RAG_ALLOWED_HOSTS` includes it.
-- The orchestrator reads `AGENTIC_RAG_HOST` at startup; `deriveRagHost(repoSlug)` is the
-  TypeScript mirror of the shell derivation. `AGENTIC_RAG_HOST` overrides both sides.
-- The devcontainer CLI overrides `COMPOSE_PROJECT_NAME` with its own `--project-name` (derived
-  from the workspace folder path) on VS Code / `up.sh` launch paths, so the devcontainer itself is
-  unaffected. The bare `docker compose` path picks up `COMPOSE_PROJECT_NAME` from `.env`.
-- The contract version stays 1; the HTTP API and MCP tools do not change.
+- Each sidecar has the host name `rag-<repo name>-<8 hex of SHA-256 of lowercased owner/name>`
+  as an alias on both shared networks and in `RAG_ALLOWED_HOSTS`. `init.sh` and
+  `deriveRagHost` derive it identically.
+- `AGENTIC_RAG_HOST` overrides it. Compose reads it from `.devcontainer/.env`, and `run.sh`
+  reads the same file for the orchestrator when neither the environment nor
+  `orchestrator.env` sets it.
+- `.devcontainer/rag.sh` runs the two services in a Compose project named after that host.
+- Qdrant joins only a per-project network, as `rag-qdrant`.
+
+**Rejected**:
+
+- Writing `COMPOSE_PROJECT_NAME` to `.devcontainer/.env`. The devcontainer CLI honours it, so
+  an existing devcontainer's project is renamed and `devcontainer up` fails on the container
+  name. A name taken from the folder is also invalid with capitals and not unique.
+- A separate network alias for Qdrant on the shared network. A private network also keeps
+  other projects' containers away from the unauthenticated store.
+
+The contract version stays 1; the HTTP API and MCP tools do not change.

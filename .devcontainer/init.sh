@@ -5,6 +5,7 @@
 # Usage:
 #   init.sh <workspace-folder>     generate/refresh .devcontainer/.env (the real run)
 #   init.sh --dry-run <folder>     print the resolved values, write nothing (for tests)
+#   init.sh --rag-host <owner/name>  print the RAG sidecar host name (rag.sh uses it)
 #
 # Responsibilities:
 #   1. Derive the per-project names/paths from the workspace folder.
@@ -20,9 +21,13 @@
 set -euo pipefail
 
 DRY_RUN=0
+RAG_HOST_OF=""
 if [ "${1:-}" = "--dry-run" ]; then
   DRY_RUN=1
   shift
+elif [ "${1:-}" = "--rag-host" ]; then
+  RAG_HOST_OF="${2:?--rag-host needs owner/name}"
+  shift 2
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -94,6 +99,19 @@ derive_rag_host() {
   printf 'rag-%s-%s' "$slug" "$hash8"
 }
 
+if [ -n "$RAG_HOST_OF" ]; then
+  derive_rag_host "$RAG_HOST_OF"
+  exit
+fi
+
+# The owner/name the sidecar is started with: the project's .env wins over the
+# origin remote, as it does for Compose.
+effective_repo_slug() {
+  local file="${WORKSPACE_ROOT}/.devcontainer/.env" value=""
+  if [ -f "$file" ]; then value="$(sed -n 's/^AGENTIC_REPO=//p' "$file" | tail -1)"; fi
+  if [ -n "$value" ]; then printf '%s' "$value"; else derive_repo_slug; fi
+}
+
 if [ "$DRY_RUN" = 1 ]; then
   # Stable KEY=value output so a run.sh-style test can assert the derivation
   # without touching the real .env (prior art: run-sh.test.ts).
@@ -103,6 +121,8 @@ if [ "$DRY_RUN" = 1 ]; then
   # AGENTIC_REPO and AGENTIC_RAG_HOST are printed only when derivable.
   if slug="$(derive_repo_slug 2>/dev/null)" && [ -n "$slug" ]; then
     printf 'AGENTIC_REPO=%s\n' "$slug"
+  fi
+  if slug="$(effective_repo_slug 2>/dev/null)" && [ -n "$slug" ]; then
     if rag_host="$(derive_rag_host "$slug" 2>/dev/null)" && [ -n "$rag_host" ]; then
       printf 'AGENTIC_RAG_HOST=%s\n' "$rag_host"
     fi
@@ -155,15 +175,14 @@ ensure_env DOCKER_SOCK             "/var/run/docker.sock"
 set -a; source "$SHARED_ENV"; set +a
 mkdir -p "${CLAUDE_PERSIST_HOST_DIR}"
 
-# Per-project Compose project name so each repo's rag services get their own
-# qdrant volume (devcontainer CLI overrides this with --project-name, so the
-# devcontainer itself is unaffected on VS Code / up.sh launch paths).
-upsert_env COMPOSE_PROJECT_NAME "$DEVCONTAINER_NAME"
-
 # Write AGENTIC_REPO and AGENTIC_RAG_HOST once each (ensure_env skips if the
 # key already exists, so a manual override in .env is preserved).
+# COMPOSE_PROJECT_NAME is deliberately not written: the devcontainer CLI honours
+# it, which would rename the devcontainer's project. rag.sh names the sidecar's.
 if slug="$(derive_repo_slug 2>/dev/null)" && [ -n "$slug" ]; then
   ensure_env AGENTIC_REPO "$slug"
+fi
+if slug="$(effective_repo_slug 2>/dev/null)" && [ -n "$slug" ]; then
   if rag_host="$(derive_rag_host "$slug" 2>/dev/null)" && [ -n "$rag_host" ]; then
     ensure_env AGENTIC_RAG_HOST "$rag_host"
   fi
