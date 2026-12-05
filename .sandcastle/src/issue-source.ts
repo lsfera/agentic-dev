@@ -427,20 +427,37 @@ export class IssueSource {
     });
   }
 
-  /** Open a PR for an already-pushed head branch. Returns the PR URL. */
+  /** Open a PR for an already-pushed head branch. Returns the PR URL.
+   *  If a PR for this branch already exists, returns its URL (#237). */
   openPr(opts: {
     head: string;
     base: string;
     title: string;
     body: string;
   }): Effect.Effect<string, GhError> {
-    return this.gh("openPr", [
+    const tryCreate = this.gh("openPr", [
       "pr", "create",
       "--head", opts.head,
       "--base", opts.base,
       "--title", opts.title,
       "--body", opts.body,
     ]).pipe(Effect.map((r) => r.stdout.trim()));
+
+    return tryCreate.pipe(
+      Effect.catch((createErr) =>
+        // If a PR for this branch already exists, treat it as a success (#237).
+        this.ghJson<{ url: string }[]>("openPr:findExisting", [
+          "pr", "list", "--head", opts.head, "--state", "open", "--json", "url",
+        ]).pipe(
+          Effect.flatMap((prs) =>
+            prs.length > 0
+              ? Effect.succeed(prs[0].url)
+              : Effect.fail(createErr as GhError)
+          ),
+          Effect.catch(() => Effect.fail(createErr as GhError)),
+        ),
+      ),
+    );
   }
 }
 

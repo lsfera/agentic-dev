@@ -62,7 +62,7 @@ export { SANDBOX_LABEL };
 import {
   sh, causeOf, noteOf, orLog, ensureLifecycleLabels,
   resetAgentBranchEffect, refreshBaseEffect, sweepOrphanedSandboxesEffect, ensureSandboxNetworkEffect,
-  syncAgentBranchEffect, SANDBOX_NETWORK,
+  syncAgentBranchEffect, createRescueBranchEffect, SANDBOX_NETWORK,
   type ShellExec,
 } from "./infra.ts";
 import { mergedAgentIssue, startSmeeListener } from "./webhook.ts";
@@ -81,8 +81,9 @@ import { checkRagGate, reindexRag } from "./rag-gate.ts";
 // Public, test-facing surface — implementations moved to env.ts / infra.ts / webhook.ts.
 export {
   resetAgentBranchEffect, refreshBaseEffect, sweepOrphanedSandboxesEffect, ensureSandboxNetworkEffect,
+  createRescueBranchEffect,
   SANDBOX_NETWORK, SANDBOX_MTU,
-  resetAgentBranch, refreshBase, sweepOrphanedSandboxes, ensureSandboxNetwork,
+  resetAgentBranch, refreshBase, sweepOrphanedSandboxes, ensureSandboxNetwork, createRescueBranch,
 } from "./infra.ts";
 export {
   validateSignatureEffect, validateSignature, classifyDeliveryEffect, classifyDelivery,
@@ -434,7 +435,20 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
           branch: outcome.branch,
           known: knownSecrets,
           comment: (body) => Effect.runPromise(issues.comment(n, `During a fix-up of the open PR:\n\n${body}`)),
+          maxAttempts: 4,
         }),
+      ).pipe(
+        // Fix-up push failed after all retries — preserve commits (#237).
+        Effect.tapError(() =>
+          createRescueBranchEffect(n, gitGuard.run).pipe(
+            Effect.flatMap((rb) =>
+              issues.comment(n, rescueComment(rb)).pipe(
+                orLog(`[${mode}] #${n} fix-up: could not post rescue comment:`),
+              ),
+            ),
+            orLog(`[${mode}] #${n} fix-up: could not create rescue branch after push failure:`),
+          ),
+        ),
       );
       return pushed.pushed ? ({ result: "pushed" } as const) : ({ result: "blocked" } as const);
     }).pipe(Effect.catch((err) => Effect.succeed({ result: "failed", reason: String(causeOf(err)) } as const)));
@@ -865,6 +879,11 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   }
 });
 
+/** Issue comment posted when publishing fails and commits are rescued (#237). */
+const rescueComment = (rescueBranch: string): string =>
+  `Publishing failed after retries. The finished commits are preserved on \`${rescueBranch}\` and will survive the next attempt. ` +
+  `The next attempt will start fresh from the base branch.`;
+
 /** processIssue outcome when the agent's branch carried secrets (#183). */
 interface SecretBlocked {
   readonly secretBlocked: readonly string[];
@@ -939,7 +958,8 @@ const processIssue = (
 
     // Push, unless the branch carries secrets (#183): every commit (message +
     // patch) on top of origin/<base> is scanned first. Fails closed: a scan or
-    // push error is a failed attempt, never an unscanned push.
+    // push error is a failed attempt, never an unscanned push. Retried up to 4
+    // times on transient failure; rescue branch created on exhaustion (#237).
     const pushed = yield* Effect.tryPromise({
       try: () =>
         pushUnlessSecrets({
@@ -948,12 +968,25 @@ const processIssue = (
           branch: outcome.branch,
           known: knownSecrets,
           comment: (body) => Effect.runPromise(issues.comment(n, body)),
+          maxAttempts: 4,
         }).catch((e: unknown) => {
           if (e instanceof TokenMintError) return { tokenFailed: e.message } as const;
           throw e;
         }),
       catch: (cause) => new ShellError({ command: `git push ${gitGuard.trustedUrl} ${outcome.branch}`, cause }),
-    });
+    }).pipe(
+      // Push failed after all retries — preserve commits on a rescue branch (#237).
+      Effect.tapError(() =>
+        createRescueBranchEffect(n, gitGuard.run).pipe(
+          Effect.flatMap((rb) =>
+            issues.comment(n, rescueComment(rb)).pipe(
+              orLog(`[${mode}] #${n} could not post rescue comment after push failure:`),
+            ),
+          ),
+          orLog(`[${mode}] #${n} could not create rescue branch after push failure:`),
+        ),
+      ),
+    );
     if ("tokenFailed" in pushed) return { tokenFailed: pushed.tokenFailed, branch: outcome.branch };
     if (!pushed.pushed) {
       console.error(
@@ -963,8 +996,8 @@ const processIssue = (
       return { secretBlocked: pushed.kinds };
     }
     const shas = outcome.commits.map((c) => c.sha.slice(0, 7)).join(", ");
-    const prUrl = yield* issues
-      .openPr({
+    const prUrl = yield* retryEffect(
+      issues.openPr({
         head: outcome.branch,
         base,
         title: `#${n}: ${issue.title}`,
@@ -972,19 +1005,30 @@ const processIssue = (
           `Closes #${n}\n\n` +
           `Implemented autonomously by the AFK orchestrator in an isolated, ` +
           `git-isolated sandbox.\n\nCommits: ${shas}`,
-      })
-      .pipe(
-        // Branch is pushed but PR creation failed. Log the branch name so it can
-        // be recovered manually with: gh pr create --head <branch>
-        Effect.tapError((err) =>
-          Effect.sync(() =>
-            console.error(
-              `[${mode}] #${n} gh pr create failed — branch ${outcome.branch} is pushed but has no PR:`,
-              causeOf(err),
+      }),
+      { label: `gh pr create for #${n}` },
+    ).pipe(
+      // PR creation failed after all retries — log and rescue commits locally (#237).
+      Effect.tapError((err) =>
+        Effect.sync(() =>
+          console.error(
+            `[${mode}] #${n} gh pr create failed — branch ${outcome.branch} is pushed but has no PR:`,
+            causeOf(err),
+          ),
+        ).pipe(
+          Effect.andThen(
+            createRescueBranchEffect(n, gitGuard.run).pipe(
+              Effect.flatMap((rb) =>
+                issues.comment(n, rescueComment(rb)).pipe(
+                  orLog(`[${mode}] #${n} could not post rescue comment after PR creation failure:`),
+                ),
+              ),
+              orLog(`[${mode}] #${n} could not create rescue branch after PR creation failure:`),
             ),
           ),
         ),
-      );
+      ),
+    );
     yield* issues.comment(n, `Implemented in an isolated sandbox; opened ${prUrl}.`);
     console.log(`[${mode}] #${n} → ${prUrl}`);
     const prNumberMatch = prUrl.match(/\/pull\/(\d+)/);
