@@ -2,6 +2,7 @@
  * RAG gate: check AGENTIC_RAG=1 and a healthy sidecar before each
  * claude-tier sandbox. Fails open — any failure means "run without RAG".
  */
+import { createHash } from 'node:crypto';
 
 /** Sanitize a string the same way the sidecar sanitizes repo slugs:
  * keep ASCII letters, digits, and `-`, lowercase everything, replace
@@ -11,6 +12,44 @@ export function sanitizeSlug(slug: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9-]/g, '_')
     .replace(/^_+|_+$/g, '');
+}
+
+/** Derive the per-repo RAG sidecar hostname from an `owner/name` slug.
+ *
+ * Format: `rag-<repo-name-slug>-<first-8-hex-sha256-of-lowercase-owner/name>`
+ *
+ * Rules:
+ *  - Use only the repository name (the part after `/`).
+ *  - Lowercase it; replace every run of non-[a-z0-9] with a single `-`; trim
+ *    leading/trailing `-`.
+ *  - Shorten to ≤ 50 characters so the total hostname stays ≤ 63 characters
+ *    (`rag-` + name + `-` + 8 hex = 13 overhead); trim trailing `-` after truncation.
+ *  - The hash is computed from the full lowercased `owner/name` to distinguish
+ *    repos with the same name under different owners (e.g. `a/b-c` vs `a-b/c`).
+ *
+ * Returns `null` when `ownerName` is empty or yields no usable name slug. */
+export function deriveRagHost(ownerName: string): string | null {
+  if (!ownerName) return null;
+  const slashIdx = ownerName.indexOf('/');
+  const repoName = slashIdx >= 0 ? ownerName.slice(slashIdx + 1) : ownerName;
+
+  let nameSlug = repoName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+  if (!nameSlug) return null;
+
+  if (nameSlug.length > 50) {
+    nameSlug = nameSlug.slice(0, 50).replace(/-+$/, '');
+  }
+
+  const hash8 = createHash('sha256')
+    .update(ownerName.toLowerCase())
+    .digest('hex')
+    .slice(0, 8);
+
+  return `rag-${nameSlug}-${hash8}`;
 }
 
 interface RagHealth {
@@ -42,7 +81,6 @@ export function assessRag(response: unknown, repoSlug: string): RagGateResult {
   return { active: true, reason: 'ok' };
 }
 
-export const DEFAULT_RAG_BASE_URL = 'http://rag:8080';
 const RAG_HEALTH_TIMEOUT_MS = 3000;
 export const RAG_REINDEX_TIMEOUT_MS = 5000;
 
@@ -52,7 +90,7 @@ export const RAG_REINDEX_TIMEOUT_MS = 5000;
 export async function reindexRag(opts: {
   readonly ragBaseUrl?: string;
 }): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
-  const baseUrl = opts.ragBaseUrl ?? DEFAULT_RAG_BASE_URL;
+  const baseUrl = opts.ragBaseUrl ?? 'http://rag:8080';
   try {
     const response = await fetch(`${baseUrl}/reindex`, {
       method: 'POST',
@@ -76,7 +114,7 @@ export async function checkRagGate(opts: {
   if (process.env.AGENTIC_RAG !== '1') {
     return { active: false, reason: 'AGENTIC_RAG not set' };
   }
-  const baseUrl = opts.ragBaseUrl ?? DEFAULT_RAG_BASE_URL;
+  const baseUrl = opts.ragBaseUrl ?? 'http://rag:8080';
   try {
     const response = await fetch(`${baseUrl}/health`, {
       signal: AbortSignal.timeout(RAG_HEALTH_TIMEOUT_MS),

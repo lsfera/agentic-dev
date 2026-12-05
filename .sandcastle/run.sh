@@ -135,6 +135,13 @@ else
   echo "run.sh: warning — no .sandcastle/orchestrator.env (GH_TOKEN); gh calls may fail" >&2
 fi
 
+# The RAG sidecar's host name must match the one Compose gave it, which comes from
+# .devcontainer/.env (#255). The environment and orchestrator.env win.
+if [ -z "${AGENTIC_RAG_HOST:-}" ] && [ -f .devcontainer/.env ]; then
+  rag_host="$(sed -n 's/^AGENTIC_RAG_HOST=//p' .devcontainer/.env | tail -1 | tr -d "\r\"'")"
+  if [ -n "$rag_host" ]; then export AGENTIC_RAG_HOST="$rag_host"; fi
+fi
+
 resolve_overrides  # arguments override anything orchestrator.env set
 
 exec "$ORCH_DIR/node_modules/.bin/tsx" "$ORCH_DIR/src/main.ts"

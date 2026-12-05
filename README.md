@@ -22,8 +22,10 @@ curl -fsSL -o .devcontainer/docker-compose.yml \
 #       https://raw.githubusercontent.com/lsfera/agentic-dev/main/.devcontainer/docker-compose.yml
 
 docker compose -f .devcontainer/docker-compose.yml up -d   # standalone — no .env, no init.sh
-#  optional code search (RAG): needs Ollama with bge-m3, and AGENTIC_RAG=1 in .sandcastle/orchestrator.env
-# AGENTIC_REPO=owner/name docker compose -f .devcontainer/docker-compose.yml --profile rag up -d qdrant rag
+#  optional code search (RAG): needs Ollama with bge-m3, and AGENTIC_RAG=1 in .sandcastle/orchestrator.env.
+#  Pick a name no other repository on this Docker host uses, and put the first line in .devcontainer/.env too:
+#  echo AGENTIC_RAG_HOST=rag-myrepo >> .devcontainer/.env
+#  AGENTIC_REPO=owner/name docker compose -p rag-myrepo -f .devcontainer/docker-compose.yml --profile rag up -d qdrant rag
 #  …drive the workflow with Claude (cockpit, no host setup):
 docker compose -f .devcontainer/docker-compose.yml exec -it devcontainer cockpit
 #  then: /setup-matt-pocock-skills → /grill-with-docs → /to-spec → /to-tickets → /afk | /hitl …
@@ -450,25 +452,33 @@ An opt-in compose profile starts [`agentic-rag`](https://github.com/lsfera/agent
 ollama pull bge-m3
 ```
 
-**Start it** from the project root:
+**Start it** from the project root, on the host or inside the devcontainer:
 
 ```bash
-docker compose -f .devcontainer/docker-compose.yml --profile rag up -d qdrant rag
+.devcontainer/rag.sh up      # also: down (keeps the index), ps, logs
 ```
 
 **Turn it on** for the orchestrator with `AGENTIC_RAG=1` in `.sandcastle/orchestrator.env`. Both switches are needed: the compose profile runs the sidecar, `AGENTIC_RAG` makes runs use it.
 
-**Without `init.sh`** (a bare `docker compose up`), also set `AGENTIC_REPO=owner/name` for the start command. Otherwise the sidecar names its index after the mount directory, which doesn't match the repository, and runs go on without RAG.
+**Several repositories on one Docker host** each get their own sidecar. Its host name is `rag-<repository name>-<8 hex digits of SHA-256 of owner/name>`, and `rag.sh` runs it in a Compose project of that name, with its own containers, index volume and private network for Qdrant. The devcontainer's Compose project is not changed. Two checkouts of the same repository share one sidecar.
 
-No port is published to the host. From a container on `agentic-sandbox-net`, `curl -s http://rag:8080/health` reports `status: ok` and an `indexed_sha` once the first index is built, and `degraded` with a `detail` while Ollama or Qdrant cannot be reached.
+**Without `rag.sh`** (only the compose file), choose a unique name, write `AGENTIC_RAG_HOST=<name>` to `.devcontainer/.env`, and start the services with `AGENTIC_REPO=owner/name docker compose -p <name> … --profile rag up -d qdrant rag`. Without `-p`, repositories replace each other's sidecar.
 
-Run the profile for one project per Docker host: every project's sidecar answers to the name `rag` ([#255](https://github.com/lsfera/agentic-dev/issues/255)).
+**Upgrading** from a sidecar started with the earlier `docker compose … --profile rag up` command: remove it, then start the new one. Its index is rebuilt on first start. If you ran that command without `-p`, the old resources are:
+
+```bash
+docker rm -f devcontainer-rag-1 devcontainer-qdrant-1
+docker volume rm devcontainer_qdrant-data
+```
+
+No port is published to the host. From a container on `agentic-sandbox-net`, `curl -s http://<host name>:8080/health` reports `status: ok` and an `indexed_sha` once the first index is built, and `degraded` with a `detail` while Ollama or Qdrant cannot be reached. `.devcontainer/rag.sh ps` shows the project name, which is the host name.
 
 | Env var | Default | Purpose |
 |---------|---------|---------|
 | `AGENTIC_RAG` | `0` (off) | Set to `1` to enable RAG. The gate is evaluated before each sandbox: the sidecar must answer `/health` with contract version 1 and an index for this repository. Fails open — otherwise the run goes on without RAG. |
-| `AGENTIC_RAG_BASE_URL` | `http://rag:8080` | Override the health-check base URL for the orchestrator (tests, unusual setups). Sandboxes always use `http://rag:8080/mcp`. |
-| `AGENTIC_REPO` | derived from a github.com `origin` by `.devcontainer/init.sh` | `owner/name`, part of the index name. Without it the sidecar uses the directory name. |
+| `AGENTIC_RAG_HOST` | derived as `rag-<name>-<8hex>` | The sidecar's host name. To override it, set it in `.devcontainer/.env`, which `rag.sh` and the orchestrator's launcher both read, then restart the sidecar. `init.sh` writes the derived name there. |
+| `AGENTIC_RAG_BASE_URL` | `http://<ragHost>:8080` | Override the health-check/reindex base URL for the orchestrator (tests, unusual setups). Sandboxes use the per-repo MCP URL. |
+| `AGENTIC_REPO` | derived from a github.com `origin` by `.devcontainer/init.sh` | `owner/name`, used for the index name and the hostname derivation. Without it the sidecar uses the directory name. |
 | `AGENTIC_BASE_BRANCH` | `main` | The sidecar indexes `origin/<branch>`. |
 | `RAG_EMBED_URL` | `http://host.docker.internal:11434` | Ollama base URL. |
 | `RAG_EMBED_MODEL` | `bge-m3` | Embedding model. |

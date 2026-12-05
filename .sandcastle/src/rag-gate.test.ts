@@ -4,8 +4,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { sanitizeSlug, assessRag, checkRagGate, reindexRag } from "./rag-gate.ts";
+import { sanitizeSlug, assessRag, checkRagGate, reindexRag, deriveRagHost } from "./rag-gate.ts";
 
 // ─── sanitizeSlug ────────────────────────────────────────────────────────────
 
@@ -28,6 +29,64 @@ test("sanitizeSlug: trims leading and trailing underscores", () => {
 
 test("sanitizeSlug: empty string stays empty", () => {
   assert.equal(sanitizeSlug(""), "");
+});
+
+// ─── deriveRagHost ───────────────────────────────────────────────────────────
+
+test("deriveRagHost: basic owner/name", () => {
+  const host = deriveRagHost("lsfera/agentic-dev");
+  assert.ok(host !== null);
+  const hash8 = createHash("sha256").update("lsfera/agentic-dev").digest("hex").slice(0, 8);
+  assert.equal(host, `rag-agentic-dev-${hash8}`);
+});
+
+test("deriveRagHost: result is a valid DNS label (≤ 63 chars, no leading/trailing/doubled dashes)", () => {
+  const cases = [
+    "owner/my-repo",
+    "org/Some_Project.v2",
+    "a/b-c",
+    "a-b/c",
+    "x/" + "a".repeat(60),
+  ];
+  for (const slug of cases) {
+    const host = deriveRagHost(slug);
+    assert.ok(host !== null, slug);
+    assert.ok(host.length <= 63, `${slug} → '${host}' length ${host.length}`);
+    assert.ok(!/^-|-$|--/.test(host), `${slug} → '${host}' has illegal dash placement`);
+    assert.match(host, /^[a-z0-9][a-z0-9-]*$/, `${slug} → '${host}'`);
+  }
+});
+
+test("deriveRagHost: a/b-c and a-b/c produce different hostnames (hash disambiguates)", () => {
+  const h1 = deriveRagHost("a/b-c");
+  const h2 = deriveRagHost("a-b/c");
+  assert.ok(h1 !== null);
+  assert.ok(h2 !== null);
+  assert.notEqual(h1, h2);
+});
+
+test("deriveRagHost: AGENTIC_RAG_HOST env var is not read here (pure function)", () => {
+  // deriveRagHost is a pure function; env is read in main.ts, not here.
+  const result = deriveRagHost("owner/repo");
+  assert.ok(result !== null);
+  assert.ok(result.startsWith("rag-"));
+});
+
+test("deriveRagHost: empty string returns null", () => {
+  assert.equal(deriveRagHost(""), null);
+});
+
+test("deriveRagHost: name slug is lowercased and special chars become single dash", () => {
+  const host = deriveRagHost("owner/My_Repo.v2");
+  assert.ok(host !== null);
+  assert.ok(host.startsWith("rag-my-repo-v2-"), host!);
+});
+
+test("deriveRagHost: very long name is capped so hostname ≤ 63 chars", () => {
+  const longName = "owner/" + "a".repeat(60);
+  const host = deriveRagHost(longName);
+  assert.ok(host !== null);
+  assert.ok(host!.length <= 63, `length ${host!.length}`);
 });
 
 // ─── assessRag ───────────────────────────────────────────────────────────────
