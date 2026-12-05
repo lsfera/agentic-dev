@@ -26,7 +26,9 @@ services:
       QDRANT_URL: http://qdrant:6334          # gRPC
       RAG_REPO_SLUG: ${AGENTIC_REPO:-}         # owner/name; falls back to dir name
       RAG_LISTEN: 0.0.0.0:8080
-      # RAG_ALLOWED_HOSTS defaults to "rag,localhost,127.0.0.1" (Host check on /mcp)
+      # Per-repo hostname allowed on /mcp Host checks. init.sh derives
+      # AGENTIC_RAG_HOST as rag-<name>-<8hex> (#255); 'rag' is the fallback.
+      RAG_ALLOWED_HOSTS: "${AGENTIC_RAG_HOST:-rag},localhost,127.0.0.1"
     read_only: true
     tmpfs: [/tmp]
     # The image's HEALTHCHECK runs `agentic-rag healthcheck` (no curl in the image).
@@ -36,7 +38,11 @@ services:
         target: /repo
         read_only: true
     extra_hosts: ["host.docker.internal:host-gateway"]   # Linux parity
-    networks: [default, agentic-sandbox-net]
+    networks:
+      default:
+        aliases: ["${AGENTIC_RAG_HOST:-rag}"]
+      agentic-sandbox-net:
+        aliases: ["${AGENTIC_RAG_HOST:-rag}"]
 networks:
   agentic-sandbox-net:
     name: agentic-sandbox-net
@@ -45,7 +51,19 @@ volumes:
   qdrant-data: {}
 ```
 - **One compose stack per project** (ADR-0012), so each repo gets its own RAG instance.
-- **No ports are published.** Inner sandboxes resolve `rag` over `agentic-sandbox-net`. The outer devcontainer resolves it over the compose default network.
+- **Per-repo hostname** (`AGENTIC_RAG_HOST`): `.devcontainer/init.sh` derives it as
+  `rag-<repo-name>-<first-8-hex-sha256-of-lowercase-owner/name>` and writes it to
+  `.devcontainer/.env` (#255). `AGENTIC_RAG_HOST` overrides the derivation.  Without
+  `init.sh` the fallback alias is `rag`.
+- **Compose project isolation**: `init.sh` also writes `COMPOSE_PROJECT_NAME` to `.env`
+  (equal to `DEVCONTAINER_NAME`), giving each repo's rag services their own volume
+  (`<project>_qdrant-data`). The devcontainer CLI overrides this with its own
+  `--project-name` on VS Code / `up.sh` launch paths, so the devcontainer itself is
+  unaffected. For the bare `docker compose` path without `init.sh`, pass
+  `--project-name <unique>` or set `COMPOSE_PROJECT_NAME` to avoid cross-repo conflicts.
+- **No ports are published.** Inner sandboxes resolve the per-repo alias over
+  `agentic-sandbox-net`. The outer devcontainer resolves it over the compose default
+  network.
 - **Network ownership:** `ensureSandboxNetwork` (TS) already skips a network that exists, so compose may create it. The TS track must confirm that the MTU option matches (1400).
 - **Git access:** the sidecar passes `-c safe.directory=<RAG_REPO_PATH>` on every git call, because the mounted repo's owner UID differs. It runs with `GIT_OPTIONAL_LOCKS=0`, never fetches, and never writes to `/repo`. The orchestrator's `refreshBase` keeps `origin/<base>` current.
 
@@ -96,10 +114,10 @@ Input `{ "id": "string" }`. Output: `{ "id", "path", "start_line", "end_line", "
 
 ## Consumer obligations (TypeScript track)
 - **Gate:** `AGENTIC_RAG=1` together with a successful `GET /health` whose `contract_version == 1`. Otherwise run without RAG (fail-open, as ADR-0022 does).
-- **Host name:** address the sidecar as `rag` (or `localhost` from inside its own container). Any other host name must be added to `RAG_ALLOWED_HOSTS`, or `/mcp` answers `403`.
+- **Host name:** derived as `rag-<repo-name>-<8hex>` by `init.sh` and stored in `AGENTIC_RAG_HOST`. The orchestrator reads this at startup (`AGENTIC_RAG_HOST > deriveRagHost(repoSlug) > 'rag'`). The sidecar must have the derived alias on both networks and that name in `RAG_ALLOWED_HOSTS`, or `/mcp` answers `403`.
 - **Registration** in `onSandboxReady`:
-  - claude tier: `claude mcp add --transport http --scope user rag http://rag:8080/mcp`
-  - local tier: an `mcp.rag = {type:"remote", url:"http://rag:8080/mcp"}` block in `opencode.json` (confirm the exact opencode schema in M0).
+  - claude tier: `claude mcp add --transport http --scope user rag http://<ragHost>:8080/mcp`
+  - local tier: an `mcp.rag = {type:"remote", url:"http://<ragHost>:8080/mcp"}` block in `opencode.json`.
 - **Reindex:** after each `PrMerged`, call `POST /reindex` best-effort. A failure must never fail the run.
 - **Prompts:** when RAG is active, add a `{{RAG_HINT}}` line to the prompts: "Use the `rag` MCP tool `search_code` to locate relevant code and docs before broad grepping."
 
@@ -112,6 +130,12 @@ Input `{ "id": "string" }`. Output: `{ "id", "path", "start_line", "end_line", "
 - **Image:** multi-arch (linux/arm64 and linux/amd64), non-root, read-only rootfs compatible, pinned by version tag.
 
 ## Changelog
+- **2026-12-05, v1 amended before first release.** Per-repo hostname (`AGENTIC_RAG_HOST`).
+  `contract_version` stays 1; the HTTP API and MCP tools do not change.
+  - `RAG_ALLOWED_HOSTS` must include the derived alias (`rag-<name>-<8hex>`) so `/mcp` accepts it.
+  - Both networks carry a per-repo alias; the TS track addresses the sidecar by that alias.
+  - `init.sh` derives `AGENTIC_RAG_HOST` from `AGENTIC_REPO` and writes it (and
+    `COMPOSE_PROJECT_NAME`) to `.devcontainer/.env`. `AGENTIC_RAG_HOST` overrides.
 - **2026-12-04, v1 amended before first release.**
   - **Narrowed:** `/reindex` accepts only `RAG_BASE_REF` (named or implied); any other ref gets `400`. The index is shared and the endpoint is reachable from the sandbox network.
   - Tool calls and indexing requests have timeouts (`RAG_QUERY_TIMEOUT_SECS`, `RAG_EMBED_TIMEOUT_SECS`).

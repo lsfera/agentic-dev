@@ -61,3 +61,23 @@ for a reindex after a PR merges. Every failure leaves the run going without RAG.
 - Ollama must have `bge-m3` pulled on the host before the sidecar can index.
 - The MTU option on `agentic-sandbox-net` matches ADR-0013 (1400).
 - The orchestrator gains a new env var (`AGENTIC_REPO`) that is benign when empty.
+
+## Amendment: per-repo hostname (#255, 2026-12-05)
+
+**Problem**: two repos both ran `docker compose --profile rag up`, ending up in the same
+Compose project (`devcontainer`). Their sidecars shared the name `rag` and the volume
+`devcontainer_qdrant-data`, so starting the second one recreated the first's containers.
+
+**Decision**: each repo gets a unique sidecar hostname and Compose project.
+
+- `init.sh` derives `AGENTIC_RAG_HOST = rag-<repo-name>-<first-8-hex-sha256-of-lowercase-owner/name>`
+  and writes it to `.devcontainer/.env` via `ensure_env` (skips if already set, so manual
+  overrides are preserved). It also writes `COMPOSE_PROJECT_NAME = DEVCONTAINER_NAME` via
+  `upsert_env`, making each repo's rag volume unique.
+- Both networks carry the alias `${AGENTIC_RAG_HOST:-rag}`, and `RAG_ALLOWED_HOSTS` includes it.
+- The orchestrator reads `AGENTIC_RAG_HOST` at startup; `deriveRagHost(repoSlug)` is the
+  TypeScript mirror of the shell derivation. `AGENTIC_RAG_HOST` overrides both sides.
+- The devcontainer CLI overrides `COMPOSE_PROJECT_NAME` with its own `--project-name` (derived
+  from the workspace folder path) on VS Code / `up.sh` launch paths, so the devcontainer itself is
+  unaffected. The bare `docker compose` path picks up `COMPOSE_PROJECT_NAME` from `.env`.
+- The contract version stays 1; the HTTP API and MCP tools do not change.

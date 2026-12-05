@@ -60,15 +60,52 @@ derive_repo_slug() {
   printf '%s' "${BASH_REMATCH[4]}"
 }
 
+# Derive the per-repo RAG sidecar hostname from an owner/name slug (#255).
+# Format: rag-<repo-name-slug>-<first-8-hex-sha256-of-lowercase-owner/name>
+# - repo-name: lowercased, runs of non-[a-z0-9] collapsed to one '-', leading/trailing '-' trimmed
+# - shortened to ≤ 50 chars (total hostname ≤ 63: 'rag-' + name + '-' + 8hex = 13 overhead)
+# - hash is from the full lowercased owner/name (disambiguates same-name repos under different owners)
+# Returns nothing on failure.
+derive_rag_host() {
+  local owner_name="$1"
+  [ -n "$owner_name" ] || return 1
+  local repo_name="${owner_name##*/}"  # strip everything up to and including the last '/'
+  local lc_name lc_full slug hash8
+
+  lc_name="$(printf '%s' "$repo_name" | tr '[:upper:]' '[:lower:]')"
+  # collapse non-[a-z0-9] runs to '-', strip leading/trailing '-'
+  slug="$(printf '%s' "$lc_name" | sed 's/[^a-z0-9][^a-z0-9]*/\-/g' | sed 's/^-*//' | sed 's/-*$//')"
+  [ -n "$slug" ] || return 1
+
+  # Shorten slug to ≤ 50 chars; re-strip trailing '-' introduced by truncation
+  if [ "${#slug}" -gt 50 ]; then
+    slug="$(printf '%s' "$slug" | cut -c1-50 | sed 's/-*$//')"
+    [ -n "$slug" ] || return 1
+  fi
+
+  # Hash the full lowercased owner/name (portable: sha256sum on Linux, shasum on macOS)
+  lc_full="$(printf '%s' "$owner_name" | tr '[:upper:]' '[:lower:]')"
+  if command -v sha256sum >/dev/null 2>&1; then
+    hash8="$(printf '%s' "$lc_full" | sha256sum | cut -c1-8)"
+  else
+    hash8="$(printf '%s' "$lc_full" | shasum -a 256 | cut -c1-8)"
+  fi
+
+  printf 'rag-%s-%s' "$slug" "$hash8"
+}
+
 if [ "$DRY_RUN" = 1 ]; then
   # Stable KEY=value output so a run.sh-style test can assert the derivation
   # without touching the real .env (prior art: run-sh.test.ts).
   printf 'DEVCONTAINER_NAME=%s\n' "$DEVCONTAINER_NAME"
   printf 'LOCAL_WORKSPACE_FOLDER=%s\n' "$LOCAL_WORKSPACE_FOLDER"
   printf 'WORKSPACE_FOLDER=%s\n' "$WORKSPACE_FOLDER"
-  # AGENTIC_REPO is printed only when derivable (workspace has an origin remote).
+  # AGENTIC_REPO and AGENTIC_RAG_HOST are printed only when derivable.
   if slug="$(derive_repo_slug 2>/dev/null)" && [ -n "$slug" ]; then
     printf 'AGENTIC_REPO=%s\n' "$slug"
+    if rag_host="$(derive_rag_host "$slug" 2>/dev/null)" && [ -n "$rag_host" ]; then
+      printf 'AGENTIC_RAG_HOST=%s\n' "$rag_host"
+    fi
   fi
   exit 0
 fi
@@ -118,7 +155,16 @@ ensure_env DOCKER_SOCK             "/var/run/docker.sock"
 set -a; source "$SHARED_ENV"; set +a
 mkdir -p "${CLAUDE_PERSIST_HOST_DIR}"
 
-# Write AGENTIC_REPO only once (ensure_env skips if the key already exists).
+# Per-project Compose project name so each repo's rag services get their own
+# qdrant volume (devcontainer CLI overrides this with --project-name, so the
+# devcontainer itself is unaffected on VS Code / up.sh launch paths).
+upsert_env COMPOSE_PROJECT_NAME "$DEVCONTAINER_NAME"
+
+# Write AGENTIC_REPO and AGENTIC_RAG_HOST once each (ensure_env skips if the
+# key already exists, so a manual override in .env is preserved).
 if slug="$(derive_repo_slug 2>/dev/null)" && [ -n "$slug" ]; then
   ensure_env AGENTIC_REPO "$slug"
+  if rag_host="$(derive_rag_host "$slug" 2>/dev/null)" && [ -n "$rag_host" ]; then
+    ensure_env AGENTIC_RAG_HOST "$rag_host"
+  fi
 fi

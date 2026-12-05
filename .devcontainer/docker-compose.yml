@@ -197,6 +197,11 @@ services:
       QDRANT_URL: http://qdrant:6334
       RAG_REPO_SLUG: ${AGENTIC_REPO:-}
       RAG_LISTEN: 0.0.0.0:8080
+      # Per-repo hostname allowed on /mcp Host checks (#255). The derived alias
+      # (${AGENTIC_RAG_HOST:-rag}) is added so the orchestrator and sandboxes can
+      # reach /mcp under the derived hostname. 'rag' is the fallback for the bare
+      # docker compose path (no init.sh / no AGENTIC_RAG_HOST).
+      RAG_ALLOWED_HOSTS: "${AGENTIC_RAG_HOST:-rag},localhost,127.0.0.1"
     read_only: true
     tmpfs: [/tmp]
     volumes:
@@ -205,9 +210,17 @@ services:
         target: /repo
         read_only: true
     extra_hosts: ["host.docker.internal:host-gateway"]
-    # No ports published — inner sandboxes reach `rag` over agentic-sandbox-net;
+    # No ports published — inner sandboxes reach the sidecar over agentic-sandbox-net;
     # the outer devcontainer reaches it over the compose default network.
-    networks: [default, agentic-sandbox-net]
+    # Both networks carry the per-repo alias so the sidecar is addressable by its
+    # derived hostname regardless of Compose project (#255).
+    networks:
+      default:
+        aliases:
+          - ${AGENTIC_RAG_HOST:-rag}
+      agentic-sandbox-net:
+        aliases:
+          - ${AGENTIC_RAG_HOST:-rag}
 
 networks:
   # Rename Compose's default network from "<project>_default" to a fixed,

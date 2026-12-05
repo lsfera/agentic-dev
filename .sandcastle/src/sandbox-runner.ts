@@ -142,6 +142,9 @@ export interface RunnerOptions {
    *  in the sandbox and inject a RAG_HINT into the prompt. Applies to both the
    *  claude tier (via `claude mcp add`) and the local tier (via opencode config patch). */
   readonly ragActive?: boolean;
+  /** Per-repo RAG sidecar hostname (default: `rag`). Set by main.ts from
+   *  AGENTIC_RAG_HOST or derived via deriveRagHost (#255). */
+  readonly ragHost?: string;
 }
 
 /** A command to run inside the sandbox once it is ready (sandcastle's
@@ -286,7 +289,6 @@ export function buildAgentInput(
   };
 }
 
-const RAG_MCP_URL = 'http://rag:8080/mcp';
 const RAG_HINT_TEXT =
   "Use the `rag` MCP tool `search_code` to locate relevant code and docs before broad grepping.";
 
@@ -295,6 +297,7 @@ function buildTierInput(
   issue: IssueInput,
   memoryContext?: string,
 ): AgentInput {
+  const ragMcpUrl = `http://${opts.ragHost ?? 'rag'}:8080/mcp`;
   const basePromptArgs: PromptArgs = {
     ISSUE_NUMBER: String(issue.number),
     ISSUE_TITLE: issue.title,
@@ -321,7 +324,7 @@ function buildTierInput(
         // Patch the global opencode config to add the RAG MCP server.
         // A failing patch must not fail the sandbox.
         command:
-          `node -e "const fs=require('fs'),p=process.env.HOME+'/.config/opencode/opencode.json',c=JSON.parse(fs.readFileSync(p,'utf8'));c.mcp=c.mcp||{};c.mcp.rag={type:'remote',url:'${RAG_MCP_URL}'};fs.writeFileSync(p,JSON.stringify(c,null,2));" || true`,
+          `node -e "const fs=require('fs'),p=process.env.HOME+'/.config/opencode/opencode.json',c=JSON.parse(fs.readFileSync(p,'utf8'));c.mcp=c.mcp||{};c.mcp.rag={type:'remote',url:'${ragMcpUrl}'};fs.writeFileSync(p,JSON.stringify(c,null,2));" || true`,
       });
     }
     return {
@@ -344,7 +347,7 @@ function buildTierInput(
           // Register the RAG MCP server in the sandbox. A failing registration
           // must not fail the sandbox — prefix with `true ||` so the hook
           // always exits 0 even when `claude mcp add` fails.
-          command: `claude mcp add --transport http --scope user rag ${RAG_MCP_URL} || true`,
+          command: `claude mcp add --transport http --scope user rag ${ragMcpUrl} || true`,
         },
       ]
     : [];

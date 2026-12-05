@@ -71,6 +71,37 @@ test("init.sh: --dry-run writes no .env (no side effects)", async () => {
   assert.deepEqual(keys, ["DEVCONTAINER_NAME", "LOCAL_WORKSPACE_FOLDER", "WORKSPACE_FOLDER"]);
 });
 
+test("init.sh: --dry-run emits AGENTIC_RAG_HOST=rag-<name>-<hash> when AGENTIC_REPO is derivable", async () => {
+  const env = await resolveWithRemote("https://github.com/lsfera/agentic-dev.git");
+  assert.ok("AGENTIC_RAG_HOST" in env, "AGENTIC_RAG_HOST should be present");
+  const host = env["AGENTIC_RAG_HOST"];
+  assert.match(host!, /^rag-[a-z0-9][a-z0-9-]*-[0-9a-f]{8}$/);
+  assert.ok(host!.length <= 63, `hostname too long: ${host}`);
+  // Starts with the repo name slug
+  assert.ok(host!.startsWith("rag-agentic-dev-"), host);
+});
+
+test("init.sh: AGENTIC_RAG_HOST matches TypeScript deriveRagHost for the same inputs", async () => {
+  const { deriveRagHost } = await import("./rag-gate.ts");
+  const cases = [
+    "https://github.com/owner/my-repo.git",
+    "https://github.com/a/b-c.git",
+    "git@github.com:org/Some_Project.git",
+  ];
+  for (const url of cases) {
+    const env = await resolveWithRemote(url);
+    const shellHost = env["AGENTIC_RAG_HOST"];
+    const tsHost = deriveRagHost(env["AGENTIC_REPO"]);
+    assert.ok(shellHost !== undefined, `no AGENTIC_RAG_HOST for ${url}`);
+    assert.equal(shellHost, tsHost, `mismatch for ${url}: shell='${shellHost}' ts='${tsHost}'`);
+  }
+});
+
+test("init.sh: --dry-run omits AGENTIC_RAG_HOST when no git remote", async () => {
+  const env = await resolve(await folderNamed("no-remote"));
+  assert.equal(env["AGENTIC_RAG_HOST"], undefined);
+});
+
 // ─── AGENTIC_REPO slug derivation ────────────────────────────────────────────
 
 /** Create a temp git repo with an origin remote, resolve via --dry-run. */
