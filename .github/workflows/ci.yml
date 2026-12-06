@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Shell scripts parse
         run: |
-          for f in up.sh down.sh code.sh .devcontainer/init.sh .devcontainer/cockpit .devcontainer/afk .devcontainer/claude-persist-setup .sandcastle/run.sh; do
+          for f in up.sh down.sh code.sh .devcontainer/init.sh .devcontainer/rag.sh .devcontainer/cockpit .devcontainer/afk .devcontainer/claude-persist-setup .sandcastle/run.sh; do
             bash -n "$f"
           done
       - name: init.sh dry run

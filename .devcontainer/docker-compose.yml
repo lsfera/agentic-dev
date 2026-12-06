@@ -173,14 +173,18 @@ services:
     ports:
       - "127.0.0.1:8787:8787"
 
-  # RAG sidecar (opt-in: `docker compose --profile rag up`).
+  # RAG sidecar (opt-in: `.devcontainer/rag.sh up`).
   # Provides semantic code search to inner sandboxes via the `rag` MCP server.
   # See docs/contract-rag.md for the full contract.
   qdrant:
     image: qdrant/qdrant:v1.20.3@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649
     profiles: ["rag"]
     volumes: [qdrant-data:/qdrant/storage]
-    networks: [default]
+    # A network of this project's own: on the shared devcontainer-network, every
+    # project's qdrant would answer to the same name (#255).
+    networks:
+      rag-store:
+        aliases: [rag-qdrant]
 
   rag:
     # Digest-pinned; overridable with AGENTIC_RAG_IMAGE for local builds.
@@ -194,9 +198,14 @@ services:
       RAG_BASE_REF: origin/${AGENTIC_BASE_BRANCH:-main}
       RAG_EMBED_URL: ${RAG_EMBED_URL:-http://host.docker.internal:11434}
       RAG_EMBED_MODEL: ${RAG_EMBED_MODEL:-bge-m3}
-      QDRANT_URL: http://qdrant:6334
+      QDRANT_URL: http://rag-qdrant:6334
       RAG_REPO_SLUG: ${AGENTIC_REPO:-}
       RAG_LISTEN: 0.0.0.0:8080
+      # Per-repo hostname allowed on /mcp Host checks (#255). The derived alias
+      # (${AGENTIC_RAG_HOST:-rag}) is added so the orchestrator and sandboxes can
+      # reach /mcp under the derived hostname. 'rag' is the fallback for the bare
+      # docker compose path (no init.sh / no AGENTIC_RAG_HOST).
+      RAG_ALLOWED_HOSTS: "${AGENTIC_RAG_HOST:-rag},localhost,127.0.0.1"
     read_only: true
     tmpfs: [/tmp]
     volumes:
@@ -205,9 +214,18 @@ services:
         target: /repo
         read_only: true
     extra_hosts: ["host.docker.internal:host-gateway"]
-    # No ports published — inner sandboxes reach `rag` over agentic-sandbox-net;
+    # No ports published — inner sandboxes reach the sidecar over agentic-sandbox-net;
     # the outer devcontainer reaches it over the compose default network.
-    networks: [default, agentic-sandbox-net]
+    # Both networks carry the per-repo alias so the sidecar is addressable by its
+    # derived hostname regardless of Compose project (#255).
+    networks:
+      default:
+        aliases:
+          - ${AGENTIC_RAG_HOST:-rag}
+      agentic-sandbox-net:
+        aliases:
+          - ${AGENTIC_RAG_HOST:-rag}
+      rag-store: {}
 
 networks:
   # Rename Compose's default network from "<project>_default" to a fixed,
@@ -226,6 +244,9 @@ networks:
     name: agentic-sandbox-net
     driver_opts:
       com.docker.network.driver.mtu: "1400"
+
+  # Between rag and its qdrant only; named per Compose project.
+  rag-store: {}
 
 volumes:
   qdrant-data: {}

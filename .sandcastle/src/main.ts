@@ -33,8 +33,10 @@
  *   AGENTIC_RAG           =1 enables the RAG sidecar for implementation and fix-up sandboxes and
  *                             reindexes it after a merge (off by default; gate checked before
  *                             each sandbox, fails open; docs/contract-rag.md)
- *   AGENTIC_RAG_BASE_URL  health-check base URL override (default: http://rag:8080; for tests/
- *                             unusual setups — sandboxes always use http://rag:8080/mcp)
+ *   AGENTIC_RAG_HOST      per-repo sidecar hostname override (default: derived from AGENTIC_REPO
+ *                             as `rag-<name>-<8hex>` per issue #255; init.sh writes this to .env)
+ *   AGENTIC_RAG_BASE_URL  health-check/reindex base URL override (default: http://<ragHost>:8080;
+ *                             for tests/unusual setups — sandboxes use the per-repo MCP URL)
  *   SMEE_URL              smee.io channel URL (enables event-driven mode)
  *   WEBHOOK_SECRET        shared HMAC secret for X-Hub-Signature-256 validation
  *
@@ -76,7 +78,7 @@ import { TokenMintError, createInstallationTokenProvider, gitAuthEnv, parseAppCo
 import { filterMemoryEntries, knownSecretsFromEnv, pushUnlessSecrets, sanitizeReviewOutput } from "./secret-guard.ts";
 import type { KnownSecret } from "./secret-scan.ts";
 import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency } from "./env.ts";
-import { checkRagGate, reindexRag } from "./rag-gate.ts";
+import { checkRagGate, reindexRag, deriveRagHost } from "./rag-gate.ts";
 
 // Public, test-facing surface — implementations moved to env.ts / infra.ts / webhook.ts.
 export {
@@ -232,6 +234,12 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   const limits = parsedLimits.limits;
   console.log(`[${mode}] sandbox limits: ${limits.cpus} CPUs, ${limits.memory} memory, ${limits.pidsLimit} pids`);
 
+  // Per-repo RAG sidecar hostname: AGENTIC_RAG_HOST > derived from repoSlug > 'rag' fallback.
+  // init.sh derives and writes AGENTIC_RAG_HOST to .devcontainer/.env (#255).
+  const ragHost = process.env.AGENTIC_RAG_HOST || deriveRagHost(repoSlug) || 'rag';
+  // AGENTIC_RAG_BASE_URL overrides the health-check and reindex address (tests, unusual setups).
+  const ragBaseUrl = process.env.AGENTIC_RAG_BASE_URL || `http://${ragHost}:8080`;
+
   const runnerOptions = {
     imageName: process.env.SANDCASTLE_IMAGE,
     model: process.env.AGENTIC_MODEL,
@@ -245,10 +253,8 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     skillsDir: process.env.SANDCASTLE_SKILLS_DIR || undefined,
     limits,
     knownSecrets,
+    ragHost,
   };
-  // The RAG base URL can be overridden for the orchestrator (tests, unusual setups).
-  // Sandboxes always use http://rag:8080/mcp — only the health check base URL is overridable here.
-  const ragBaseUrl = process.env.AGENTIC_RAG_BASE_URL || undefined;
 
   /** Evaluate the RAG gate just before a sandbox starts. Fails open. */
   const evalRagGate = (): Promise<boolean> =>
