@@ -269,3 +269,45 @@ test("unreadable merge facts mean no auto-merge", async () => {
   assert.ok(h.log.includes(`add ${HUMAN_LABEL}`));
   assert.ok(h.comments.some((c) => c.includes("could not be read")));
 });
+
+// ─── Paused state in merge policy ────────────────────────────────────────────
+
+function harnessWithPaused(paused: () => boolean) {
+  const log: string[] = [];
+  const comments: string[] = [];
+  const deps: PipelineDeps = {
+    policy: { concurrency: 1, mode: "afk", pipeline: true },
+    paused,
+    snapshot: () => Effect.sync(() => snapshot()),
+    comment: (_pr, body) => Effect.sync(() => { comments.push(body); }),
+    addLabel: (_n, label) => Effect.sync(() => { log.push(`add ${label}`); }),
+    removeLabel: (_n, label) => Effect.sync(() => { log.push(`remove ${label}`); }),
+    failureDetails: () => Effect.succeed(""),
+    syncBranch: () => Effect.succeed("aaa"),
+    review: () => Effect.succeed({ verdict: "pass", output: { verdict: "pass", summary: "ok", comments: [] }, conclusive: true }),
+    postReview: () => Effect.void,
+    mergeFacts: () => Effect.succeed({ branchUpToDate: true, changedLines: 10, changedFiles: ["src/a.ts"], labels: [], autoMergesToday: 0 }),
+    enableAutoMerge: (_n, sha) => Effect.sync(() => { log.push(`auto-merge ${sha}`); }),
+    fixup: () => Effect.succeed({ result: "pushed" }),
+  };
+  const pipeline = createPipeline(deps);
+  const tick = () => Effect.runPromise(pipeline.scan(7).pipe(
+    Effect.flatMap((w) => w ? pipeline.run(w) : Effect.void),
+  ));
+  const settle = async () => { await tick(); await tick(); };
+  return { log, comments, settle };
+}
+
+test("paused=true → merge policy blocks auto-merge even after a passing review", async () => {
+  const h = harnessWithPaused(() => true);
+  await h.settle();
+  assert.ok(!h.log.some((e) => e.startsWith("auto-merge")), "must not auto-merge when paused");
+  assert.ok(h.log.includes(`add ${HUMAN_LABEL}`), "must hand to human when paused");
+  assert.ok(h.comments.some((c) => c.includes("paused")), "must comment that factory is paused");
+});
+
+test("paused=false → auto-merge proceeds normally", async () => {
+  const h = harnessWithPaused(() => false);
+  await h.settle();
+  assert.ok(h.log.some((e) => e.startsWith("auto-merge")), "must auto-merge when not paused");
+});

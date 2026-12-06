@@ -11,7 +11,8 @@ import { promisify } from "node:util";
 import { Effect } from "effect";
 import { GhError } from "./errors.ts";
 import type { CheckEntry, PrMergeFacts, PrSnapshot } from "./pipeline.ts";
-import { READY_LABEL, agentBranchIssue, type Issue, type Pr, type CiStatus, type ReviewOutput } from "./reduce.ts";
+import { READY_LABEL, PAUSED_LABEL, agentBranchIssue, type Issue, type Pr, type CiStatus, type ReviewOutput } from "./reduce.ts";
+import type { MainBranchStatus } from "./circuit-breaker.ts";
 
 const exec = promisify(execFile);
 
@@ -234,6 +235,13 @@ export class IssueSource {
     ]).pipe(Effect.asVoid);
   }
 
+  /** Enable GitHub-native auto-merge on the PR for the given head branch. */
+  enableAutoMergeByBranch(branch: string): Effect.Effect<void, GhError> {
+    return this.gh("enableAutoMergeByBranch", [
+      "pr", "merge", branch, "--auto", "--squash",
+    ]).pipe(Effect.asVoid);
+  }
+
   /** What the pipeline needs to know about the PR of `agent/issue-N`. */
   prSnapshot(issueId: number): Effect.Effect<PrSnapshot, GhError> {
     return Effect.all([
@@ -328,6 +336,90 @@ export class IssueSource {
   /** Return the unified diff for the PR on the given issue's branch. */
   getPrDiff(issueId: number): Effect.Effect<string, GhError> {
     return this.gh("getPrDiff", ["pr", "diff", `agent/issue-${issueId}`]).pipe(Effect.map((r) => r.stdout));
+  }
+
+  /**
+   * Whether any open issue carries the `agent:paused` label (circuit breaker
+   * fired). Closing that issue on GitHub unpauses the factory.
+   */
+  isPaused(): Effect.Effect<boolean, GhError> {
+    return this.ghJson<{ number: number }[]>("isPaused", [
+      "issue", "list",
+      "--state", "open",
+      "--label", PAUSED_LABEL,
+      "--json", "number",
+    ]).pipe(Effect.map((issues) => issues.length > 0));
+  }
+
+  /**
+   * Create an issue labelled `agent:paused` to record the circuit-breaker
+   * pause durably on GitHub.  Closing this issue unpauses the factory.
+   * Returns the new issue number.
+   */
+  createPauseIssue(factorySha: string, issueId: number): Effect.Effect<number, GhError> {
+    return this.ghJson<{ number: number }>("createPauseIssue", [
+      "issue", "create",
+      "--title", `Factory paused: main CI failed after agent/issue-${issueId} (${factorySha.slice(0, 7)})`,
+      "--body",
+        `The circuit breaker fired: main CI went red after the factory merged the PR for #${issueId} ` +
+        `(commit \`${factorySha.slice(0, 7)}\`).\n\n` +
+        `A revert PR has been opened on branch \`agent/revert-${factorySha.slice(0, 7)}\`. ` +
+        `Once main is green again, **close this issue** to unpause the factory.`,
+      "--label", PAUSED_LABEL,
+      "--json", "number",
+    ]).pipe(Effect.map((r) => r.number));
+  }
+
+  /**
+   * Read the latest CI status for the base branch and determine whether its
+   * HEAD commit came from a factory (`agent/issue-N`) PR merge.
+   *
+   * Uses the GitHub REST API directly because `gh pr` / `gh issue` have no
+   * commit-level lookup shortcut.
+   */
+  getMainBranchStatus(base: string): Effect.Effect<MainBranchStatus, GhError> {
+    return this.ghJson<{ commit: { sha: string } }>("getMainBranchStatus:branch", [
+      "api", `${this.apiRepo}/branches/${base}`,
+    ]).pipe(
+      Effect.flatMap(({ commit: { sha } }) =>
+        Effect.all([
+          // CI status: check runs for the latest commit.
+          this.ghJson<{ check_runs: RawCheck[] }>("getMainBranchStatus:checks", [
+            "api", `${this.apiRepo}/commits/${sha}/check-runs`,
+          ]).pipe(
+            Effect.map(({ check_runs }) => {
+              const entries = check_runs.map(toCheckEntry);
+              if (entries.length === 0) return "none" as CiStatus;
+              const anyUnfinished = entries.some(
+                (c) => c.status !== undefined ? c.status !== "COMPLETED" : c.state === "PENDING" || c.state === "EXPECTED",
+              );
+              if (anyUnfinished) return "pending" as CiStatus;
+              const PASS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+              const anyFailed = entries.some((c) => !PASS.has(c.state ?? c.conclusion ?? ""));
+              return (anyFailed ? "failure" : "success") as CiStatus;
+            }),
+          ),
+          // Look for a merged factory PR whose merge commit is this SHA.
+          this.ghJson<{ items: Array<{ pull_request?: { merged_at?: string }; number?: number; html_url?: string }> }>(
+            "getMainBranchStatus:prs",
+            ["api", `${this.apiRepo}/commits/${sha}/pulls`],
+          ).pipe(
+            Effect.map((data) => {
+              // The API returns an array directly (not wrapped in items).
+              const prs = Array.isArray(data) ? (data as Array<{ head?: { ref?: string }; merged_at?: string | null }>) : [];
+              const factoryPr = prs.find((pr) =>
+                pr.merged_at && pr.head?.ref && /^agent\/issue-(\d+)$/.test(pr.head.ref),
+              );
+              if (!factoryPr || !factoryPr.head?.ref) return null as number | null;
+              const m = factoryPr.head.ref.match(/^agent\/issue-(\d+)$/);
+              return m ? Number(m[1]) : (null as number | null);
+            }),
+          ),
+        ]).pipe(
+          Effect.map(([ciStatus, factoryIssueId]) => ({ ciStatus, latestSha: sha, factoryIssueId })),
+        ),
+      ),
+    );
   }
 
   /**

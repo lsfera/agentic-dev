@@ -29,8 +29,8 @@ because auto-merge then waits for a person.
 
 - Without `AGENTIC_PIPELINE=1` the inline review path still enables auto-merge on a
   pass, ungated: its review runs before CI finishes, so "CI green" cannot be asked.
-- The paused state is always false: the circuit breaker (revert PR and pause when main
-  goes red after a factory merge) is not built.
+- The circuit breaker (revert PR and pause when main goes red after a factory merge) is
+  built in ADR-0037; `paused` is now live.
 - A renamed file lists only its new path; GitHub's file list is capped, but a PR that
   long is over the file limit anyway.
 - The cap counts merges that have landed, so auto-merges enabled in the same minute can

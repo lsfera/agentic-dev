@@ -1187,3 +1187,57 @@ test("shouldProcessDelivery: strict mode requires a verified signature", () => {
     assert.equal(shouldProcessDelivery(v, true), false);
   }
 });
+
+// ─── Circuit breaker: paused state in onTick ─────────────────────────────────
+
+test("paused=true + ready issues → empty (no new sandboxes claimed)", () => {
+  const state = base({
+    issues: [{ id: 1, labels: [READY_LABEL], blockedBy: [] }],
+    paused: true,
+  });
+  const actions = reduce(state, { type: "Tick" });
+  assert.ok(!actions.some((a) => a.type === "StartSandbox"), "must not start sandboxes when paused");
+  assert.ok(!actions.some((a) => a.type === "Stop"), "must not Stop when paused (keep polling for unpause)");
+  assert.deepEqual(actions, [], "returns empty actions while paused");
+});
+
+test("paused=true + nothing in flight + no open PRs → empty (loop waits for unpause, never Stops)", () => {
+  const state = base({
+    issues: [],
+    prs: [],
+    inFlight: [],
+    paused: true,
+  });
+  const actions = reduce(state, { type: "Tick" });
+  assert.ok(!actions.some((a) => a.type === "Stop"), "must not Stop while paused — human must unpause");
+  assert.deepEqual(actions, []);
+});
+
+test("paused=true + in-flight work → empty (in-flight finishes, no new claims)", () => {
+  const state = base({
+    issues: [{ id: 1, labels: [READY_LABEL], blockedBy: [] }],
+    inFlight: [2],
+    paused: true,
+  });
+  const actions = reduce(state, { type: "Tick" });
+  assert.deepEqual(actions, [], "paused with in-flight → keep waiting");
+});
+
+test("paused=false (default) + ready issue → starts normally", () => {
+  const state = base({
+    issues: [{ id: 1, labels: [READY_LABEL], blockedBy: [] }],
+    paused: false,
+  });
+  assert.deepEqual(reduce(state, { type: "Tick" }), [
+    { type: "StartSandbox", issueId: 1 },
+    { type: "Relabel", issueId: 1, label: IN_PROGRESS_LABEL },
+  ]);
+});
+
+test("paused absent (undefined) + ready issue → starts normally (default is unpaused)", () => {
+  const state = base({
+    issues: [{ id: 1, labels: [READY_LABEL], blockedBy: [] }],
+  });
+  const actions = reduce(state, { type: "Tick" });
+  assert.ok(actions.some((a) => a.type === "StartSandbox"), "unpaused by default");
+});

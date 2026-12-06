@@ -50,6 +50,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { reduce, READY_LABEL, IN_PROGRESS_LABEL, IN_REVIEW_LABEL, reviewVerdict, reconcileFromLabels, type State, type Pr, type Policy, type Mode, type ReviewOutput } from "./reduce.ts";
+import { applyCircuitBreaker, revertBranchName } from "./circuit-breaker.ts";
 import { IssueSource } from "./issue-source.ts";
 import { SandboxRunner, SANDBOX_LABEL, deriveProject } from "./sandbox-runner.ts";
 import { ReviewerAdapter } from "./reviewer-adapter.ts";
@@ -310,6 +311,14 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   const policy: Policy = { concurrency: parseConcurrency(), mode, pipeline: pipelineOn, rag: process.env.AGENTIC_RAG === '1' };
   if (pipelineOn) console.log(`[${mode}] pipeline on: review after green CI, fix-ups on the ${fixupTier} tier`);
 
+  // Circuit-breaker in-process guard: SHAs for which we have already fired
+  // (created a revert PR + pause issue this run) so we don't fire again on the
+  // same commit across ticks.
+  const seenCircuitBreakerShas = new Set<string>();
+  // Runtime paused flag: read from GitHub at each tick, stored here so the
+  // pipeline's merge-policy getter can read it without an extra gh call.
+  let paused = false;
+
   /** gh call with the standard transient-failure backoff. */
   const gh = <A>(label: string, eff: Effect.Effect<A, GhError>) => retryEffect(eff, { label });
   const addLabel = (n: number, label: string) => gh(`addLabel #${n}`, issues.addLabel(n, label));
@@ -444,6 +453,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     dailyCap: parseDailyCap(process.env.AGENTIC_DAILY_MERGE_CAP),
     enableAutoMerge: (n, sha) => issues.enableAutoMerge(n, sha),
     fixup: runFixup,
+    paused: () => paused,
   });
 
   // Start the smee webhook listener if SMEE_URL is configured (ADR-0008).
@@ -751,6 +761,123 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       ),
     );
 
+  /**
+   * Circuit breaker — open a revert PR (ADR-0037).
+   *
+   * Creates branch `agent/revert-<sha7>` from the current origin/<base>,
+   * reverts the given commit, pushes, opens a PR, and enables auto-merge once
+   * CI is green.  Auto-merge is intentionally gated on the git revert
+   * succeeding without conflicts: a conflict means the revert is not a pure
+   * inverse and needs human attention.
+   */
+  const handleOpenRevertPr = (sha: string, issueId: number): Effect.Effect<void> => {
+    const branch = revertBranchName(sha);
+    const prefix = `[${mode}] circuit-breaker`;
+    return Effect.gen(function* () {
+      console.log(`${prefix} opening revert PR on branch ${branch} for factory commit ${sha.slice(0, 7)}`);
+
+      // Ensure origin/<base> is current before branching.
+      yield* refreshBaseEffect(base, gitGuard.run).pipe(
+        Effect.tapError((e) => Effect.sync(() => console.warn(`${prefix} refreshBase failed:`, causeOf(e)))),
+        Effect.ignore,
+      );
+
+      // Create the revert branch from origin/<base>.
+      yield* Effect.tryPromise(() =>
+        gitGuard.run(["checkout", "-B", branch, `origin/${base}`]),
+      );
+
+      // Apply the revert.  If there are conflicts, bail out and leave for human.
+      const revertOk = yield* Effect.tryPromise(() =>
+        gitGuard.run(["revert", "--no-commit", sha]),
+      ).pipe(
+        Effect.as(true),
+        Effect.catch((e) =>
+          Effect.sync(() => {
+            console.warn(`${prefix} git revert conflicted — leaving revert for a human:`, causeOf(e));
+            return false;
+          }),
+        ),
+      );
+      if (!revertOk) return;
+
+      yield* Effect.tryPromise(() =>
+        gitGuard.run([
+          "commit", "--no-verify",
+          "-m", `Revert factory commit ${sha.slice(0, 7)} (issue #${issueId})\n\nThis reverts the squash-merge of agent/issue-${issueId}.`,
+        ]),
+      );
+
+      // Push the revert branch.
+      const pushed = yield* Effect.tryPromise(() =>
+        gitGuard.run(["push", "--force-with-lease", "origin", branch]),
+      ).pipe(
+        Effect.as(true),
+        Effect.catch((e) =>
+          Effect.sync(() => {
+            console.error(`${prefix} push failed:`, causeOf(e));
+            return false;
+          }),
+        ),
+      );
+      if (!pushed) return;
+
+      // Open the PR (or find an existing one).
+      const prUrl = yield* issues.openPr({
+        head: branch,
+        base,
+        title: `Revert: factory commit ${sha.slice(0, 7)} from #${issueId}`,
+        body:
+          `This reverts the squash-merge of agent/issue-${issueId} ` +
+          `(commit \`${sha.slice(0, 7)}\`) which broke main CI.\n\n` +
+          `Opened automatically by the circuit breaker (ADR-0037). ` +
+          `Auto-merges once CI is green.`,
+      }).pipe(
+        Effect.catch((e) =>
+          Effect.sync(() => {
+            console.error(`${prefix} could not open revert PR:`, causeOf(e));
+            return "";
+          }),
+        ),
+      );
+      if (!prUrl) return;
+      console.log(`${prefix} revert PR opened: ${prUrl}`);
+
+      // Enable auto-merge: the diff is the pure inverse of the original commit
+      // (git revert succeeded without conflicts).
+      yield* Effect.tryPromise(() =>
+        gitGuard.run(["checkout", base]),
+      ).pipe(Effect.ignore);
+      yield* gh("autoMergeRevert", issues.enableAutoMergeByBranch(branch)).pipe(
+        Effect.catch((e) =>
+          Effect.sync(() => console.warn(`${prefix} could not enable auto-merge on revert PR:`, causeOf(e))),
+        ),
+      );
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() => console.error(`${prefix} failed:`, cause)),
+      ),
+    );
+  };
+
+  /** Circuit breaker — create the durable pause issue on GitHub (ADR-0037). */
+  const handleSetPaused = (sha: string, issueId: number): Effect.Effect<void> => {
+    const prefix = `[${mode}] circuit-breaker`;
+    return Effect.gen(function* () {
+      const pauseIssueNumber = yield* gh("createPauseIssue", issues.createPauseIssue(sha, issueId)).pipe(
+        Effect.catch((e) =>
+          Effect.sync(() => {
+            console.error(`${prefix} could not create pause issue:`, causeOf(e));
+            return 0;
+          }),
+        ),
+      );
+      if (pauseIssueNumber > 0) {
+        console.log(`${prefix} factory paused — created issue #${pauseIssueNumber}. Close it to resume.`);
+      }
+    });
+  };
+
   for (;;) {
     // Wrap all top-of-loop gh calls so a transient API blip causes a retry
     // rather than an unhandled failure that exits the process. If all retries
@@ -763,6 +890,41 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       // Reconciliation backstop: process any merges the smee listener may have missed.
       for (const pr of mergedPrs) {
         yield* handlePrMerged(pr, "reconcile");
+      }
+
+      // Circuit breaker (ADR-0037): read durable pause state from GitHub and
+      // check whether the latest main commit came from a factory merge.
+      // Best-effort: a failed read does not block the loop.
+      paused = yield* gh("isPaused", issues.isPaused()).pipe(
+        Effect.catch((err) => Effect.sync(() => {
+          console.warn(`[${mode}] could not read paused state:`, causeOf(err));
+          return paused; // keep last known value
+        })),
+      );
+
+      if (mode === "afk" && !paused) {
+        yield* gh("getMainBranchStatus", issues.getMainBranchStatus(base)).pipe(
+          Effect.flatMap((status) => {
+            const cbActions = applyCircuitBreaker(status, paused);
+            if (cbActions.length === 0) return Effect.void;
+            if (seenCircuitBreakerShas.has(status.latestSha)) return Effect.void;
+            seenCircuitBreakerShas.add(status.latestSha);
+            return Effect.gen(function* () {
+              for (const action of cbActions) {
+                if (action.type === "OpenRevertPr") {
+                  yield* handleOpenRevertPr(action.sha, action.issueId);
+                }
+                if (action.type === "SetPaused") {
+                  yield* handleSetPaused(status.latestSha, status.factoryIssueId!);
+                  paused = true;
+                }
+              }
+            });
+          }),
+          Effect.catch((err) =>
+            Effect.sync(() => console.warn(`[${mode}] circuit breaker check failed:`, causeOf(err))),
+          ),
+        );
       }
 
       const ready = yield* gh("listReady", issues.listReady());
@@ -802,6 +964,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       prs: allPrs,
       inFlight,
       policy,
+      paused,
     };
 
     const actions = reduce(state, { type: "Tick" });
