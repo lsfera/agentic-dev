@@ -23,6 +23,7 @@
 export const READY_LABEL = "ready-for-agent";
 export const IN_PROGRESS_LABEL = "agent:in-progress";
 export const IN_REVIEW_LABEL = "agent:in-review";
+export const PAUSED_LABEL = "agent:paused";
 
 /** The issue an `agent/issue-<N>` branch belongs to; null for any other branch.
  *  A branch name proves nothing about its repository: check that separately. */
@@ -87,6 +88,12 @@ export interface State {
   readonly failedAttempts?: Record<number, number>;
   /** Fix-up rounds already started for each issue's open PR (default {}). */
   readonly fixupRounds?: Record<number, number>;
+  /**
+   * When true, the circuit breaker fired: main CI went red after a factory
+   * merge. No new issues are claimed until the human clears the pause by
+   * closing the `agent:paused` issue on GitHub.
+   */
+  readonly paused?: boolean;
 }
 
 export type Event =
@@ -109,7 +116,11 @@ export type Action =
   | { type: "WaitForHuman"; pr: Pr }
   | { type: "Comment"; issueId: number; body: string }
   | { type: "Reindex" }
-  | { type: "Stop" };
+  | { type: "Stop" }
+  /** Circuit breaker: open a revert PR for the given factory commit. */
+  | { type: "OpenRevertPr"; sha: string; issueId: number }
+  /** Circuit breaker: record the paused state durably on GitHub. */
+  | { type: "SetPaused" };
 
 export function reduce(state: State, event: Event): Action[] {
   switch (event.type) {
@@ -279,6 +290,11 @@ function onTick(state: State): Action[] {
   // hitl mode we wait for the human to act. Exception: a conflicting PR can
   // never auto-merge — exclude it so the loop doesn't hang forever (#23).
   const pendingMerge = state.prs.some((pr) => !pr.merged && pr.ciStatus !== "conflicting");
+
+  // Circuit breaker: when paused, finish in-flight work but claim no new issues.
+  // The loop stays alive (returns []) so the orchestrator keeps polling; it
+  // resumes once the human closes the agent:paused issue on GitHub.
+  if (state.paused) return [];
 
   // Stop only when the world is quiet: nothing to start, nothing running, and
   // no PRs awaiting merge.

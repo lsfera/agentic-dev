@@ -114,6 +114,12 @@ export interface PipelineDeps {
   readonly policy: Policy;
   /** Auto-merges allowed per day (default DEFAULT_DAILY_CAP). */
   readonly dailyCap?: number;
+  /**
+   * Returns `true` when the circuit breaker has fired and the factory is
+   * paused. Called at merge-decision time so the check is always current.
+   * Defaults to `false` when omitted.
+   */
+  readonly paused?: () => boolean;
   /** Facts for merge-policy.ts about the PR at `sha`. A failure means no auto-merge. */
   readonly mergeFacts: (issue: number, sha: string) => Effect.Effect<PrMergeFacts, unknown>;
   readonly snapshot: (issue: number) => Effect.Effect<PrSnapshot, unknown>;
@@ -257,7 +263,7 @@ export function createPipeline(deps: PipelineDeps) {
               ciStatus: status,
               reviewerApproved: true,
               blockingComments: 0,
-              paused: false,
+              paused: deps.paused?.() ?? false,
               dailyCap: deps.dailyCap ?? DEFAULT_DAILY_CAP,
             }),
           ),

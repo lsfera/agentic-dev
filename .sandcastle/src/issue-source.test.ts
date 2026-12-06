@@ -259,3 +259,54 @@ test("prMergeFacts: a failing gh call is a GhError, never a guess", async () => 
   fakeGhRouted({ "pr view agent/issue-9": null });
   await assert.rejects(run(new IssueSource("o/r").prMergeFacts(9, "abc", "main")));
 });
+
+test("isPaused: true only while an open agent:paused issue exists", async () => {
+  fakeGhRouted({ "issue list --state open --label agent:paused": '[{"number":5,"labels":[{"name":"agent:paused"}]}]' });
+  assert.equal(await run(new IssueSource("o/r").isPaused()), true);
+  // An issue that does not carry the label does not pause, whatever the filter returned.
+  fakeGhRouted({ "issue list --state open --label agent:paused": '[{"number":5,"labels":[]}]' });
+  assert.equal(await run(new IssueSource("o/r").isPaused()), false);
+  fakeGhRouted({ "issue list --state open --label agent:paused": "[]" });
+  assert.equal(await run(new IssueSource("o/r").isPaused()), false);
+});
+
+test("createPauseIssue: reads the number from the URL gh prints and labels the issue", async () => {
+  writeFileSync(join(dir, "args.txt"), "");
+  writeFileSync(
+    join(dir, "gh"),
+    `#!/bin/sh\necho "$*" > "${join(dir, "args.txt")}"\necho https://github.com/o/r/issues/321\n`,
+  );
+  chmodSync(join(dir, "gh"), 0o755);
+  assert.equal(await run(new IssueSource("o/r").createPauseIssue("abc1234def", 9)), 321);
+  const args = readFileSync(join(dir, "args.txt"), "utf8");
+  assert.match(args, /issue create/);
+  assert.match(args, /--label agent:paused/);
+  assert.doesNotMatch(args, /--json/);
+});
+
+test("createPauseIssue: output without an issue URL is a GhError", async () => {
+  fakeGh("created, probably");
+  await assert.rejects(run(new IssueSource("o/r").createPauseIssue("abc1234def", 9)));
+});
+
+test("getMainBranchStatus: red check on a factory merge commit", async () => {
+  fakeGhRouted({
+    "repos/o/r/branches/main": '{"commit":{"sha":"abc1234def"}}',
+    "commits/abc1234def/check-runs": '{"check_runs":[{"name":"ci","status":"COMPLETED","conclusion":"FAILURE"}]}',
+    "commits/abc1234def/pulls": '[{"merged_at":"2026-12-06T10:00:00Z","head":{"ref":"agent/issue-12"}}]',
+  });
+  assert.deepEqual(await run(new IssueSource("o/r").getMainBranchStatus("main")), {
+    ciStatus: "failure", latestSha: "abc1234def", factoryIssueId: 12,
+  });
+});
+
+test("getMainBranchStatus: a human's commit is not a factory commit", async () => {
+  fakeGhRouted({
+    "repos/o/r/branches/main": '{"commit":{"sha":"abc1234def"}}',
+    "commits/abc1234def/check-runs": '{"check_runs":[{"name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]}',
+    "commits/abc1234def/pulls": '[{"merged_at":"2026-12-06T10:00:00Z","head":{"ref":"feature/x"}}]',
+  });
+  const s = await run(new IssueSource("o/r").getMainBranchStatus("main"));
+  assert.equal(s.factoryIssueId, null);
+  assert.equal(s.ciStatus, "success");
+});

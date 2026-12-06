@@ -141,6 +141,7 @@ fallback). This is what cockpit mode depends on.
 | `agent:in-progress` | A sandbox is actively implementing this issue |
 | `agent:in-review` | The AI reviewer is running on the open PR (afk mode only) |
 | `ready-for-human` | The orchestrator handed the issue to a person (blocked push, token failure, or the pipeline gave up) |
+| `agent:paused` | Circuit breaker fired: main CI went red after a factory merge. Close the issue to unpause (ADR-0037) |
 
 `agent:in-progress` and `agent:in-review` are **durable mirrors** of the orchestrator's in-flight state (ADR-0021). They are written at each transition and read at startup to recover work left mid-flight by a crashed predecessor (`State.inFlight` remains the authoritative runtime source of truth — the labels are only read once, at boot). The orchestrator creates both labels idempotently on startup.
 

@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { Effect } from "effect";
 import { ShellError } from "./errors.ts";
 import { retryEffect } from "./retry.ts";
-import { IN_PROGRESS_LABEL, IN_REVIEW_LABEL } from "./reduce.ts";
+import { IN_PROGRESS_LABEL, IN_REVIEW_LABEL, PAUSED_LABEL } from "./reduce.ts";
 import { SANDBOX_LABEL, PROJECT_LABEL_KEY } from "./sandbox-runner.ts";
 
 export const sh = promisify(execFile);
@@ -265,6 +265,7 @@ export const ensureLifecycleLabels = (repo?: string): Effect.Effect<void> => {
   const labels: Array<{ name: string; color: string; description: string }> = [
     { name: IN_PROGRESS_LABEL, color: "0075ca", description: "Sandbox is actively implementing this issue" },
     { name: IN_REVIEW_LABEL, color: "e4e669", description: "AI reviewer is running on the open PR" },
+    { name: PAUSED_LABEL, color: "b60205", description: "Circuit breaker: the factory is paused. Close the issue to resume" },
   ];
   return Effect.forEach(
     labels,
