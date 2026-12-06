@@ -27,7 +27,7 @@ Records that were fully absorbed by a successor are removed (history is in git):
 | [0019](0019-lean-execution-layer-high-level-sandcastle-lifecycle.md) | Lean execution layer — high-level sandcastle lifecycle | Accepted. The Promise-based style is superseded by ADR-0028 (behaviour unchanged). |
 | [0020](0020-review-gate-before-auto-merge.md) | `/afk` merge policy: AI review gate, then auto-merge on green CI | Accepted. Absorbs the former ADR-0007 and ADR-0009. |
 | [0021](0021-durable-agent-lifecycle-labels.md) | Durable agent lifecycle labels | Accepted. |
-| [0022](0022-cross-run-agent-memory.md) | Cross-run agent memory | Accepted. |
+| [0022](0022-cross-run-agent-memory.md) | Cross-run agent memory | Removed (2026-12-06). |
 | [0028](0028-effect-4-orchestrator.md) | The orchestrator is built on Effect 4 | Accepted. Supersedes the async/await style of ADR-0005/0019. |
 | [0029](0029-upstream-skills-via-claude-plugin.md) | Install upstream skills as a Claude Code plugin, not a build-time clone | Accepted. Supersedes the skills half of ADR-0017. |
 | [0030](0030-reviewer-in-inner-sandbox.md) | Run the reviewer in a secret-free inner sandbox | Accepted. |

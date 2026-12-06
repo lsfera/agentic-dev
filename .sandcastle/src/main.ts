@@ -52,8 +52,6 @@ import { reduce, READY_LABEL, IN_PROGRESS_LABEL, IN_REVIEW_LABEL, reviewVerdict,
 import { IssueSource } from "./issue-source.ts";
 import { SandboxRunner, SANDBOX_LABEL, deriveProject } from "./sandbox-runner.ts";
 import { ReviewerAdapter } from "./reviewer-adapter.ts";
-import { readMemoryContextEffect, writeMemoryEntryEffect } from "./memory-store.ts";
-import { parseMemoryTags, buildOutcomeEntry, type OutcomeAttempt } from "./memory.ts";
 import { Effect, Fiber } from "effect";
 import { GhError, ShellError, SandboxError } from "./errors.ts";
 import { withRetry, retryEffect } from "./retry.ts";
@@ -62,7 +60,7 @@ export { withRetry };
 export { SANDBOX_LABEL };
 
 import {
-  sh, causeOf, noteOf, orLog, ensureLifecycleLabels,
+  sh, causeOf, orLog, ensureLifecycleLabels,
   resetAgentBranchEffect, refreshBaseEffect, sweepOrphanedSandboxesEffect, ensureSandboxNetworkEffect,
   syncAgentBranchEffect, createRescueBranchEffect, SANDBOX_NETWORK,
   type ShellExec,
@@ -75,7 +73,7 @@ import { sweepReviewSnapshots } from "./review-snapshot.ts";
 import { parseSandboxLimits } from "./sandbox-limits.ts";
 import { createGitGuard, readOriginUrl, resolveTrustedRemoteUrl, type GitGuard } from "./git-guard.ts";
 import { TokenMintError, createInstallationTokenProvider, gitAuthEnv, parseAppConfig, repoFromUrl, toHttpsUrl, tokenFailedComment } from "./github-app.ts";
-import { filterMemoryEntries, knownSecretsFromEnv, pushUnlessSecrets, sanitizeReviewOutput } from "./secret-guard.ts";
+import { knownSecretsFromEnv, pushUnlessSecrets, sanitizeReviewOutput } from "./secret-guard.ts";
 import type { KnownSecret } from "./secret-scan.ts";
 import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency } from "./env.ts";
 import { checkRagGate, reindexRag, deriveRagHost } from "./rag-gate.ts";
@@ -292,9 +290,6 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   // Per-issue count of SandboxFailed events dispatched this run. Persists
   // across ticks so the retry cap is enforced within a single orchestrator run.
   const failedAttempts: Record<number, number> = {};
-  // Per-issue attempt history this run, accumulated across retries — flattened
-  // into a single outcome memory entry at terminal state (ADR-0022).
-  const attemptHistory: Record<number, OutcomeAttempt[]> = {};
   // Issue ids whose PrMerged event has been dispatched to the reducer.
   const seenMerges = new Set<number>();
   // GitHub X-GitHub-Delivery ids seen via smee — coarse delivery-level de-dupe.
@@ -389,7 +384,6 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     n: number,
     reviewOutput: ReviewOutput | null,
     logPrefix: string,
-    onAutoMerge: Effect.Effect<void> = Effect.void,
   ) =>
     Effect.forEach(
       actions,
@@ -402,9 +396,6 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
           case "EnableAutoMerge":
             return Effect.sync(() => console.log(`${logPrefix} review passed → enabling auto-merge`)).pipe(
               Effect.andThen(issues.enableAutoMerge(ra.pr.issue).pipe(orLog(`${logPrefix} could not enable auto-merge:`))),
-              // Terminal state (review passed — see ADR-0022 for why this,
-              // not the later async PrMerged, is treated as the success point).
-              Effect.andThen(onAutoMerge),
             );
           case "WaitForHuman":
             return Effect.sync(() => console.log(`${logPrefix} review requested changes → parked for human`)).pipe(
@@ -447,8 +438,6 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     postReview: (n, output) => issues.postPrReview(n, output),
     enableAutoMerge: (n, sha) => issues.enableAutoMerge(n, sha),
     fixup: runFixup,
-    onAutoMerge: (n, prNumber) =>
-      writeMemoryEntryEffect(issues, buildOutcomeEntry({ issueNumber: n, prNumber, attempts: attemptHistory[n] ?? [] })),
   });
 
   // Start the smee webhook listener if SMEE_URL is configured (ADR-0008).
@@ -604,14 +593,14 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       const result = yield* processIssue(n, issues, issueRunner, base, repoRoot, mode, gitGuard, knownSecrets).pipe(
         Effect.map((pr) =>
           pr === null
-            ? ({ openedPr: null, failed: true, note: "sandbox produced no commits", blocked: false } as const)
+            ? ({ openedPr: null, failed: true, blocked: false } as const)
             : "secretBlocked" in pr
-              ? ({ openedPr: null, failed: false, note: undefined, blocked: true } as const)
+              ? ({ openedPr: null, failed: false, blocked: true } as const)
               : "tokenFailed" in pr
-                ? ({ openedPr: null, failed: false, note: undefined, blocked: true, tokenFailed: pr } as const)
+                ? ({ openedPr: null, failed: false, blocked: true, tokenFailed: pr } as const)
                 : "permissionDenied" in pr
-                  ? ({ openedPr: null, failed: false, note: undefined, blocked: true, permissionDenied: pr } as const)
-                  : ({ openedPr: pr, failed: false, note: undefined, blocked: false } as const),
+                  ? ({ openedPr: null, failed: false, blocked: true, permissionDenied: pr } as const)
+                  : ({ openedPr: pr, failed: false, blocked: false } as const),
         ),
         Effect.tap((r) =>
           r.failed ? Effect.sync(() => console.log(`[${mode}] #${n} sandbox produced no commits`)) : Effect.void,
@@ -619,12 +608,12 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
         Effect.catch((err) =>
           Effect.sync(() => {
             console.error(`[${mode}] #${n} failed:`, causeOf(err));
-            return { openedPr: null, failed: true, note: noteOf(err), blocked: false } as const;
+            return { openedPr: null, failed: true, blocked: false } as const;
           }),
         ),
         Effect.ensuring(Effect.sync(() => { inFlight.splice(inFlight.indexOf(n), 1); })),
       );
-      const { openedPr, failed: sandboxFailed, note: failureNote } = result;
+      const { openedPr, failed: sandboxFailed } = result;
       const { ready, allPrs } = snapshot;
 
       // Secrets on the branch (#183): no push, no PR, no retry. Hand the issue
@@ -655,11 +644,6 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
         if (tf) process.kill(process.pid, "SIGTERM");
         return;
       }
-
-      // Record this attempt (ADR-0022) — flattened into a single outcome
-      // memory entry when the issue reaches terminal state below.
-      const history = attemptHistory[n] ?? (attemptHistory[n] = []);
-      history.push({ succeeded: !sandboxFailed, note: sandboxFailed ? failureNote : undefined });
 
       if (sandboxFailed) {
         // Seed from the issue's own marker comments on first sight this run, so a
@@ -697,8 +681,6 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
             yield* issues.comment(n, exhaustedComment(action.body)).pipe(
               orLog(`[${mode}] #${n} could not post exhaustion comment:`),
             );
-            // Terminal state (retries exhausted) — persist the outcome (ADR-0022).
-            yield* writeMemoryEntryEffect(issues, buildOutcomeEntry({ issueNumber: n, attempts: history }));
           }
         }
       }
@@ -749,10 +731,6 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
               n,
               output,
               prefix,
-              writeMemoryEntryEffect(
-                issues,
-                buildOutcomeEntry({ issueNumber: n, prNumber: openedPr.prNumber, attempts: history }),
-              ),
             );
           }
           if (action.type === "WaitForHuman") {
@@ -953,9 +931,8 @@ export const fixupIssue = (
     yield* refreshBaseEffect(base, gitGuard.run);
     yield* syncAgentBranchEffect(n, gitGuard.run);
     const issue = yield* issues.get(n);
-    const memoryContext = yield* readMemoryContextEffect(issues);
     const runner = yield* deps.runner;
-    const outcome = yield* runner.runIssue(issue, memoryContext, brief);
+    const outcome = yield* runner.runIssue(issue, brief);
     if (outcome.commits.length === 0) return { result: "failed", reason: "no commits" } as const;
     const pushed = yield* Effect.tryPromise(() =>
       pushUnlessSecrets({
@@ -1038,28 +1015,12 @@ export const processIssue = (
     // of reusing a stale ref that would conflict at merge time (#23).
     yield* resetAgentBranchEffect(n, gitGuard.run);
 
-    // Retrieve cross-run memory (ADR-0022) — repo conventions and gotchas
-    // surfaced by previous runs against this repo. Fails open to "no memory"
-    // internally; never blocks the sandbox from starting.
-    const memoryContext = yield* readMemoryContextEffect(issues);
-
-    const outcome = yield* runner.runIssue(issue, memoryContext);
+    const outcome = yield* runner.runIssue(issue);
     console.log(
       `[${mode}] #${n} sandbox done: branch=${outcome.branch} ` +
         `commits=${outcome.commits.length} completed=${outcome.completed}` +
         (outcome.logFilePath ? ` log=${outcome.logFilePath}` : ""),
     );
-
-    // Optional agent-emitted enrichment (ADR-0022) — piggybacks on the same
-    // stdout already scanned for the completion signal, no extra agent turn.
-    // Entries go to a GitHub issue: drop any that carry secrets (#183).
-    const memory = filterMemoryEntries(parseMemoryTags(outcome.stdout), knownSecrets);
-    if (memory.dropped > 0) {
-      console.warn(`[${mode}] #${n} dropped ${memory.dropped} memory entr${memory.dropped === 1 ? "y" : "ies"} containing secret material`);
-    }
-    for (const entry of memory.kept) {
-      yield* writeMemoryEntryEffect(issues, entry);
-    }
 
     if (outcome.commits.length === 0) {
       return null;

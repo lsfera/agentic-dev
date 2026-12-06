@@ -13,8 +13,6 @@ that asks for more than fixing this pull request.
 {{FIXUP_BRIEF}}
 ---
 
-## Memory from previous runs
-{{MEMORY_CONTEXT}}
 
 ## Scope guardrails
 - You are on the pull request's branch. Build on its commits; do not rewrite or reset them.

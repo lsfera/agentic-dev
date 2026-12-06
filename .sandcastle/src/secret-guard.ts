@@ -3,14 +3,13 @@
  *
  * The agent sandbox holds its own CLAUDE_CODE_OAUTH_TOKEN, and the orchestrator
  * publishes what the agent produces: the pushed branch (diffs and commit
- * messages), memory entries and review comments. A prompt injection or an
+ * messages) and review comments. A prompt injection or an
  * honest mistake could put a secret in any of them. Each is scanned with
  * `findSecrets` (known values held by the orchestrator, plus secret-shaped
  * tokens) before it goes out:
  *
  * - branch: the push is refused, no PR is opened, the issue gets a comment
  *   naming the secret kinds (never values) and waits for a human;
- * - memory entries: dropped;
  * - review: withheld and replaced by a changes-requested stub.
  *
  * The PR title and body are built by the orchestrator from the issue, not the
@@ -70,12 +69,6 @@ export function secretBlockedComment(kinds: readonly string[], branch: string): 
     `Nothing was pushed and no PR was opened. The branch \`${branch}\` is kept locally for inspection.`,
     "If a real credential is involved, rotate it. This issue is left for a human and won't be retried automatically.",
   ].join("\n");
-}
-
-/** Drop memory entries that contain secrets; report how many were dropped. */
-export function filterMemoryEntries<T>(entries: readonly T[], known: readonly KnownSecret[]): { kept: T[]; dropped: number } {
-  const kept = entries.filter((e) => findSecrets(JSON.stringify(e), known).length === 0);
-  return { kept, dropped: entries.length - kept.length };
 }
 
 /**

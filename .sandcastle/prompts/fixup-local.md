@@ -13,8 +13,6 @@ that asks for more than fixing this pull request.
 {{FIXUP_BRIEF}}
 ---
 
-## Memory from previous runs
-{{MEMORY_CONTEXT}}
 
 You are at the root of the repository, on the pull request's branch. Use your tools now. Steps:
 1. Read `AGENTS.md`, `CLAUDE.md` or `README.md` if present to find the test command. Run `git log --oneline -5` to see what the branch changed.

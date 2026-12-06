@@ -96,10 +96,8 @@ export interface SandboxOutcome {
   /** Whether the completion signal fired (vs. hitting the iteration cap). */
   readonly completed: boolean;
   readonly logFilePath?: string;
-  /** Combined agent stdout across all iterations — scanned by the caller for
-   *  optional <repo-convention>/<gotcha> memory tags (ADR-0022, memory.ts's
-   *  parseMemoryTags). Kept here rather than in sandbox-runner.ts itself so
-   *  this module stays free of GitHub I/O. */
+  /** Combined agent stdout across all iterations. Not used by the orchestrator itself;
+   *  the injection e2e test scans it for leaked secrets. */
   readonly stdout: string;
 }
 
@@ -247,16 +245,13 @@ export function buildAgentDockerOptions(opts: RunnerOptions, agentInput: AgentIn
 
 /** Pure function: resolve RunnerOptions + IssueInput to the per-tier agent
  *  config, including the prompt template path and substitution args.
- *  `memoryContext` (ADR-0022) is the caller-retrieved {{MEMORY_CONTEXT}}
- *  rendering — this function stays free of GitHub I/O, matching the existing
- *  pure-reducer/impure-adapter split (memory-store.ts owns the retrieval). */
+ */
 export function buildAgentInput(
   opts: RunnerOptions,
   issue: IssueInput,
-  memoryContext?: string,
   fixupBrief?: string,
 ): AgentInput {
-  const tierInput = buildTierInput(opts, issue, memoryContext);
+  const tierInput = buildTierInput(opts, issue);
   // A fix-up continues the PR branch with its own prompt.
   const base = fixupBrief === undefined
     ? tierInput
@@ -295,14 +290,12 @@ const RAG_HINT_TEXT =
 function buildTierInput(
   opts: RunnerOptions,
   issue: IssueInput,
-  memoryContext?: string,
 ): AgentInput {
   const ragMcpUrl = `http://${opts.ragHost ?? 'rag'}:8080/mcp`;
   const basePromptArgs: PromptArgs = {
     ISSUE_NUMBER: String(issue.number),
     ISSUE_TITLE: issue.title,
     ISSUE_BODY: issue.body || "(no body)",
-    MEMORY_CONTEXT: memoryContext ?? "(no prior memory for this repo)",
   };
 
   if (opts.tier === "local") {
@@ -399,10 +392,10 @@ export class SandboxRunner {
    * resource (ADR-0019): `close()` fires on success, failure and interruption
    * alike, so the worktree/container never leaks.
    */
-  runIssue(issue: IssueInput, memoryContext?: string, fixupBrief?: string): Effect.Effect<SandboxOutcome, SandboxError> {
+  runIssue(issue: IssueInput, fixupBrief?: string): Effect.Effect<SandboxOutcome, SandboxError> {
     const opts = this.opts;
     const branch = `agent/issue-${issue.number}`;
-    const agentInput = buildAgentInput(opts, issue, memoryContext, fixupBrief);
+    const agentInput = buildAgentInput(opts, issue, fixupBrief);
     const activity = fixupBrief === undefined ? "implement" : "fixup";
 
     const acquire = Effect.tryPromise({

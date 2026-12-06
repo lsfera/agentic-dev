@@ -117,7 +117,6 @@ export interface PipelineDeps {
   /** Must refuse if the PR head is no longer `sha`. */
   readonly enableAutoMerge: (issue: number, sha: string) => Effect.Effect<void, unknown>;
   readonly fixup: (issue: number, brief: string) => Effect.Effect<FixupResult>;
-  readonly onAutoMerge: (issue: number, prNumber: number) => Effect.Effect<void>;
 }
 
 export interface PipelineWork {
@@ -239,7 +238,6 @@ export function createPipeline(deps: PipelineDeps) {
           continue;
         }
         yield* deps.enableAutoMerge(issue, sha).pipe(
-          Effect.andThen(deps.onAutoMerge(issue, snapshot.number)),
           Effect.catch((err) => handOver(`auto-merge could not be enabled (${String(causeOf(err))})`)),
         );
       }

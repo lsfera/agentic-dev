@@ -60,7 +60,6 @@ function harness(opts: {
     postReview: () => note("post review"),
     enableAutoMerge: (_n, sha) => (opts.mergeFails ? Effect.fail(new Error("no")) : note(`auto-merge ${sha}`)),
     fixup: (_n, brief) => Effect.sync(() => { briefs.push(brief); log.push("fixup"); return fixups.shift() ?? { result: "pushed" }; }),
-    onAutoMerge: () => note("outcome"),
   };
   const pipeline = createPipeline(deps);
   /** Two ticks: a settled CI result must be seen twice before it counts. */
@@ -83,7 +82,7 @@ test("a settled result counts only once seen twice, so late-registering checks a
 test("green CI: review, then auto-merge pinned to the reviewed commit, then the commit is marked handled", async () => {
   const h = harness();
   await h.settle();
-  assert.deepEqual(h.log, [`add ${IN_REVIEW_LABEL}`, "review", "auto-merge aaa", "outcome", `remove ${IN_REVIEW_LABEL}`]);
+  assert.deepEqual(h.log, [`add ${IN_REVIEW_LABEL}`, "review", "auto-merge aaa", `remove ${IN_REVIEW_LABEL}`]);
   assert.deepEqual(h.comments, [handledMarker("aaa")]);
   assert.equal(await h.tick(), null, "the same commit is not handled twice");
 });
@@ -177,7 +176,6 @@ test("auto-merge that cannot be enabled goes to a human", async () => {
   const h = harness({ mergeFails: true });
   await h.settle();
   assert.ok(h.log.includes(`add ${HUMAN_LABEL}`));
-  assert.ok(!h.log.includes("outcome"));
 });
 
 test("an unreadable PR is skipped, not fatal", async () => {
