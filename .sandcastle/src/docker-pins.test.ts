@@ -278,6 +278,41 @@ test("the Rust sandbox image ships clippy and rustfmt, and is built by CI and pu
   assert.match(workflow("publish-images.yml"), /- "\.sandcastle\/docker\/Dockerfile\.rust"/);
 });
 
+// ─── Stale-run guard: mutable tags are only moved when this commit is HEAD (#275) ──
+
+test("publish-devcontainer guards mutable tags against stale parallel runs (#275)", () => {
+  const content = readFile(publishWorkflow);
+  const publish = content.slice(content.indexOf("\n  publish:"));
+  // The sha tag must be separated from mutable tags and always created unconditionally.
+  assert.match(publish, /sha_tags/, "must separate the immutable sha tag into its own array");
+  assert.match(publish, /mutable_tags/, "must separate the mutable tags into their own array");
+  // The sha-tag manifest is created before the HEAD guard check.
+  const shaCreateIdx = publish.indexOf("imagetools create");
+  const headGuardIdx = publish.indexOf("gh api");
+  assert.ok(shaCreateIdx !== -1, "sha imagetools create must exist");
+  assert.ok(headGuardIdx !== -1, "HEAD guard must exist");
+  assert.ok(shaCreateIdx < headGuardIdx, "sha-tag manifest must be created before the HEAD guard check");
+  // HEAD guard: compares this commit to the current branch HEAD via gh API.
+  assert.match(publish, /gh api.*git\/ref\/heads/, "must check HEAD via GitHub API");
+  assert.match(publish, /GITHUB_SHA.*!=.*HEAD_SHA|HEAD_SHA.*!=.*GITHUB_SHA/, "must skip mutable tags when not HEAD");
+});
+
+const imagesWorkflow = join(root, ".github", "workflows", "publish-images.yml");
+
+test("publish-images build step pushes only the immutable sha tag (#275)", () => {
+  const content = readFile(imagesWorkflow);
+  // The meta step feeding the build must not include mutable tags.
+  const metaToEnd = content.slice(content.indexOf("Derive tags and labels"));
+  const metaSection = metaToEnd.slice(0, metaToEnd.indexOf("Build and push"));
+  assert.doesNotMatch(metaSection, /type=raw,value=latest/, "build meta step must not include mutable latest tag");
+  assert.doesNotMatch(metaSection, /type=ref,event=branch/, "build meta step must not include mutable branch tag");
+  assert.match(metaSection, /type=sha/, "build meta step must keep the immutable sha tag");
+  // There must be a guarded step that moves the mutable tags after the build.
+  assert.match(content, /Move mutable tags if still HEAD/, "must have a guarded move-tags step");
+  assert.match(content, /gh api.*git\/ref\/heads/, "must check HEAD via GitHub API");
+  assert.match(content, /GITHUB_SHA.*!=.*HEAD_SHA|HEAD_SHA.*!=.*GITHUB_SHA/, "must skip when not HEAD");
+});
+
 test("qdrant is reachable only on the project's own network (#255)", () => {
   const content = readFile(composeFile);
   const service = /^ {2}qdrant:\n((?: {4,}.*\n)+)/m.exec(content)?.[1] ?? "";

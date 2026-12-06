@@ -66,11 +66,9 @@ jobs:
           # ghcr.io/<owner>/agentic-dev/<variant>
           images: ghcr.io/${{ github.repository }}/${{ matrix.variant }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=ref,event=branch
             type=sha
-            type=raw,value=latest,enable={{is_default_branch}}
+            # NOTE: semver/branch/latest tags are moved by the "Move mutable tags"
+            # step below after a HEAD guard check (#275).
 
       - name: Build and push
         uses: docker/build-push-action@v7
@@ -86,3 +84,37 @@ jobs:
           # project may reap a crashed sandbox derived from it.
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Derive mutable tags
+        id: mutable
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}/${{ matrix.variant }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=ref,event=branch
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Move mutable tags if still HEAD
+        env:
+          MUTABLE_TAGS: ${{ steps.mutable.outputs.tags }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          SHA_REF="ghcr.io/${GITHUB_REPOSITORY,,}/${{ matrix.variant }}:sha-$SHORT_SHA"
+          # For branch pushes: skip if this commit is no longer the HEAD, so a slower
+          # run for an older commit cannot overwrite a newer build's mutable tags (#275).
+          if [[ "${GITHUB_REF_TYPE}" == "branch" ]]; then
+            HEAD_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq '.object.sha')
+            if [[ "$GITHUB_SHA" != "$HEAD_SHA" ]]; then
+              echo "Skipping mutable tags: $GITHUB_SHA is not HEAD of $GITHUB_REF_NAME (HEAD is $HEAD_SHA)"
+              exit 0
+            fi
+          fi
+          tag_args=()
+          while IFS= read -r t; do
+            [[ -n "$t" ]] && tag_args+=(--tag "$t")
+          done <<< "$MUTABLE_TAGS"
+          [ ${#tag_args[@]} -eq 0 ] && exit 0
+          docker buildx imagetools create "${tag_args[@]}" "$SHA_REF"
