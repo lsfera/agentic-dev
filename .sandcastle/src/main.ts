@@ -609,7 +609,9 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
               ? ({ openedPr: null, failed: false, note: undefined, blocked: true } as const)
               : "tokenFailed" in pr
                 ? ({ openedPr: null, failed: false, note: undefined, blocked: true, tokenFailed: pr } as const)
-                : ({ openedPr: pr, failed: false, note: undefined, blocked: false } as const),
+                : "permissionDenied" in pr
+                  ? ({ openedPr: null, failed: false, note: undefined, blocked: true, permissionDenied: pr } as const)
+                  : ({ openedPr: pr, failed: false, note: undefined, blocked: false } as const),
         ),
         Effect.tap((r) =>
           r.failed ? Effect.sync(() => console.log(`[${mode}] #${n} sandbox produced no commits`)) : Effect.void,
@@ -629,6 +631,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       // to a human; the comment was posted by processIssue.
       if (result.blocked) {
         const tf = "tokenFailed" in result ? result.tokenFailed : undefined;
+        const pd = "permissionDenied" in result ? result.permissionDenied : undefined;
         if (tf) {
           // No GitHub App token (#149): park the issue (no retry used) and stop the
           // orchestrator gracefully; nothing else can push either.
@@ -636,6 +639,16 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
           yield* issues.comment(n, tokenFailedComment(tf.tokenFailed, tf.branch)).pipe(
             orLog(`[${mode}] #${n} could not post the token-failure comment:`),
           );
+        }
+        if (pd) {
+          // Permanent App permission rejection (#277): rescue branch already created.
+          // Comment names the branch and explains what the maintainer must do.
+          console.error(`[${mode}] #${n} push permanently rejected (App missing \`workflows\` permission). Parking the issue.`);
+          if (pd.branch) {
+            yield* issues.comment(n, workflowPermissionComment(pd.branch)).pipe(
+              orLog(`[${mode}] #${n} could not post the workflow-permission comment:`),
+            );
+          }
         }
         yield* issues.removeLabel(n, IN_PROGRESS_LABEL).pipe(orLog(`[${mode}] #${n} could not remove ${IN_PROGRESS_LABEL}:`));
         yield* addLabel(n, "ready-for-human").pipe(orLog(`[${mode}] #${n} could not label ready-for-human:`));
@@ -866,6 +879,32 @@ const rescueComment = (rescueBranch: string, next: string): string =>
   `in the orchestrator's checkout. That branch is not pushed, and is lost if the checkout is deleted. ` +
   `Check it for secrets before pushing it yourself. ${next}`;
 
+/** Hidden marker on the issue comment that records a workflow-permission push rejection. */
+export const WORKFLOW_PERMISSION_MARKER = "<!-- agentic:workflow-permission-denied -->";
+
+/**
+ * Issue comment for a push permanently rejected because the author App lacks
+ * the `workflows` permission (#277). Names the rescue branch and explains what
+ * the maintainer must do; granting the permission is out of scope.
+ */
+export function workflowPermissionComment(rescueBranch: string): string {
+  return [
+    WORKFLOW_PERMISSION_MARKER,
+    `**Push rejected: the orchestrator's GitHub App does not have \`workflows\` permission.**`,
+    "",
+    "The agent's implementation is complete, but GitHub refused every push attempt because the branch " +
+      "touches `.github/workflows/` and the author App has not been granted the `workflows` permission. " +
+      "This is a permanent rejection — retrying would produce the same result.",
+    "",
+    `The commits are on the local branch \`${rescueBranch}\` in the orchestrator's checkout. ` +
+      "That branch is not pushed, and is lost if the checkout is deleted. " +
+      "Check it for secrets before pushing it yourself.",
+    "",
+    "This issue is labelled `ready-for-human`. " +
+      "Granting the App `workflows` permission is a security decision for the maintainer and is out of scope for the orchestrator.",
+  ].join("\n");
+}
+
 const NEXT_ATTEMPT = "The next attempt starts fresh from the base branch.";
 const NEXT_FIXUP = "The next fix-up starts from the PR branch as it is on GitHub.";
 
@@ -947,6 +986,12 @@ interface TokenFailed {
   readonly branch?: string;
 }
 
+/** processIssue outcome when the push was permanently rejected for a missing App permission (#277). */
+export interface PermissionDenied {
+  readonly permissionDenied: string;
+  readonly branch?: string;
+}
+
 export const processIssue = (
   n: number,
   issues: IssueSource,
@@ -957,7 +1002,7 @@ export const processIssue = (
   gitGuard: GitGuard,
   knownSecrets: readonly KnownSecret[],
   sleep?: Sleep,
-): Effect.Effect<(Pr & { prNumber?: number }) | SecretBlocked | TokenFailed | null, GhError | ShellError | SandboxError> =>
+): Effect.Effect<(Pr & { prNumber?: number }) | SecretBlocked | TokenFailed | PermissionDenied | null, GhError | ShellError | SandboxError> =>
   Effect.gen(function* () {
     const issue = yield* issues.get(n);
 
@@ -1036,6 +1081,12 @@ export const processIssue = (
       // Re-claiming the issue deletes agent/issue-N: the token-failure comment names the copy.
       const rescued = yield* rescueCommits(n, gitGuard, mode);
       return { tokenFailed: pushed.tokenFailed, branch: rescued ?? outcome.branch };
+    }
+    if ("permissionDenied" in pushed) {
+      // Permanent App permission rejection (#277): rescue commits, return for human triage.
+      // The rescue comment is posted by handleIssue, which also labels ready-for-human.
+      const rescued = yield* rescueCommits(n, gitGuard, mode);
+      return { permissionDenied: pushed.permissionDenied, branch: rescued ?? outcome.branch };
     }
     if (!pushed.pushed) {
       console.error(
