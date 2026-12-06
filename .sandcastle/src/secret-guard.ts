@@ -96,6 +96,27 @@ export function sanitizeReviewOutput(output: ReviewOutput | null, known: readonl
 }
 
 /**
+ * Returns true when a push error is a permanent App permission rejection that
+ * retrying cannot fix. Specifically detects GitHub's "without `workflows`
+ * permission" message, which appears when the author App lacks the workflows
+ * scope and the branch touches .github/workflows/. Fail-open: an unreadable
+ * error (no stderr, unexpected shape) returns false so the existing retry path
+ * is used instead (#277).
+ */
+export function isPermanentPushError(err: unknown): boolean {
+  if (err == null || typeof err !== "object") return false;
+  const e = err as Record<string, unknown>;
+  const raw = e["stderr"];
+  const stderr =
+    typeof raw === "string"
+      ? raw
+      : raw != null && typeof (raw as { toString?: unknown }).toString === "function"
+        ? (raw as { toString(): string }).toString()
+        : "";
+  return /without `workflows` permission/.test(stderr);
+}
+
+/**
  * Scan, then push only if clean. On a hit: nothing is pushed, `comment` gets
  * secretBlockedComment (kinds only), and the kinds are returned. Fails closed:
  * a scan error rejects before any push.
@@ -103,6 +124,10 @@ export function sanitizeReviewOutput(output: ReviewOutput | null, known: readonl
  * The scan runs before every push attempt. `maxAttempts` controls how many
  * times a failing push (not a secret hit) is retried with exponential backoff
  * (#237). Defaults to 1 (no retry); callers opt in by passing maxAttempts > 1.
+ *
+ * A push permanently rejected for a missing App permission (e.g. `workflows`)
+ * is not retried: `withRetry` aborts after one attempt and
+ * `{ pushed: false, permissionDenied }` is returned instead of throwing (#277).
  */
 export async function pushUnlessSecrets(opts: {
   gitRun: GitRun;
@@ -112,21 +137,36 @@ export async function pushUnlessSecrets(opts: {
   comment: (body: string) => Promise<unknown>;
   maxAttempts?: number;
   sleep?: (ms: number) => Promise<void>;
-}): Promise<{ pushed: true } | { pushed: false; kinds: string[] }> {
+}): Promise<{ pushed: true } | { pushed: false; kinds: string[] } | { pushed: false; permissionDenied: string }> {
   const { maxAttempts = 1, sleep, gitRun, baseRef, branch, known, comment } = opts;
-  return withRetry(
-    async () => {
-      const kinds = await scanBranchForSecrets(gitRun, baseRef, branch, known);
-      if (kinds.length > 0) {
-        await comment(secretBlockedComment(kinds, branch)).catch((err) =>
-          console.error(`[secret-guard] could not post the secret-blocked comment:`, err),
-        );
-        // Return (not throw) so the retry loop does not fire for secret hits.
-        return { pushed: false as const, kinds };
-      }
-      await gitRun(["push", "origin", branch]);
-      return { pushed: true as const };
-    },
-    { maxAttempts, sleep, label: `push ${branch}` },
-  );
+  try {
+    return await withRetry(
+      async () => {
+        const kinds = await scanBranchForSecrets(gitRun, baseRef, branch, known);
+        if (kinds.length > 0) {
+          await comment(secretBlockedComment(kinds, branch)).catch((err) =>
+            console.error(`[secret-guard] could not post the secret-blocked comment:`, err),
+          );
+          // Return (not throw) so the retry loop does not fire for secret hits.
+          return { pushed: false as const, kinds };
+        }
+        await gitRun(["push", "origin", branch]);
+        return { pushed: true as const };
+      },
+      { maxAttempts, sleep, label: `push ${branch}`, shouldRetry: (err) => !isPermanentPushError(err) },
+    );
+  } catch (err) {
+    if (isPermanentPushError(err)) {
+      const e = err as Record<string, unknown>;
+      const raw = e["stderr"];
+      const reason =
+        typeof raw === "string"
+          ? raw
+          : raw != null && typeof (raw as { toString?: unknown }).toString === "function"
+            ? (raw as { toString(): string }).toString()
+            : String(err);
+      return { pushed: false, permissionDenied: reason };
+    }
+    throw err;
+  }
 }

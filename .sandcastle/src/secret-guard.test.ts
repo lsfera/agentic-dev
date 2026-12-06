@@ -8,6 +8,7 @@ import { join } from "node:path";
 import {
   SECRET_BLOCKED_MARKER,
   filterMemoryEntries,
+  isPermanentPushError,
   knownSecretsFromEnv,
   pushUnlessSecrets,
   sanitizeReviewOutput,
@@ -63,6 +64,55 @@ test("sanitizeReviewOutput withholds a review that contains secrets and forces c
   const clean: ReviewOutput = { verdict: "pass", summary: "fine", comments: [] };
   assert.deepEqual(sanitizeReviewOutput(clean, known), clean);
   assert.equal(sanitizeReviewOutput(null, known), null);
+});
+
+// ─── isPermanentPushError ────────────────────────────────────────────────────
+
+const WORKFLOWS_STDERR =
+  "! [remote rejected] agent/issue-7 -> agent/issue-7 " +
+  "(refusing to allow a GitHub App to create or update workflow " +
+  "`.github/workflows/publish.yml` without `workflows` permission)\n";
+
+test("isPermanentPushError: true for a GitHub App workflows-permission rejection", () => {
+  const err = Object.assign(new Error("Command failed: git push"), { stderr: WORKFLOWS_STDERR });
+  assert.equal(isPermanentPushError(err), true);
+});
+
+test("isPermanentPushError: true when stderr is a Buffer-like with toString", () => {
+  const fakeBuffer = { toString: () => WORKFLOWS_STDERR };
+  const err = Object.assign(new Error("Command failed: git push"), { stderr: fakeBuffer });
+  assert.equal(isPermanentPushError(err), true);
+});
+
+test("isPermanentPushError: false for a plain network error (no stderr)", () => {
+  assert.equal(isPermanentPushError(new Error("could not resolve host")), false);
+});
+
+test("isPermanentPushError: false for null/undefined (fail-open)", () => {
+  assert.equal(isPermanentPushError(null), false);
+  assert.equal(isPermanentPushError(undefined), false);
+});
+
+test("isPermanentPushError: false for an ordinary rejection with unrelated stderr", () => {
+  const err = Object.assign(new Error("Command failed: git push"), { stderr: "! [rejected] (fetch first)\n" });
+  assert.equal(isPermanentPushError(err), false);
+});
+
+test("pushUnlessSecrets: a workflows-permission rejection returns permissionDenied after one attempt", async () => {
+  let attempts = 0;
+  const permErr = Object.assign(new Error("Command failed: git push"), { stderr: WORKFLOWS_STDERR });
+  const failingPush = async (args: string[]) => {
+    if (args[0] === "push") { attempts++; throw permErr; }
+    return { stdout: "" };
+  };
+  const r = await pushUnlessSecrets({
+    gitRun: failingPush, baseRef: "origin/main", branch: "agent/issue-7",
+    known: [], comment: async () => {},
+    maxAttempts: 4,
+  });
+  assert.ok("permissionDenied" in r);
+  assert.ok((r as { permissionDenied: string }).permissionDenied.includes("workflows` permission"));
+  assert.equal(attempts, 1, "only one push attempt — not retried");
 });
 
 // ─── real git ────────────────────────────────────────────────────────────────
