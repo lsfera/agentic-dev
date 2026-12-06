@@ -100,7 +100,7 @@ export interface ReviewResult {
 
 export type FixupResult =
   | { readonly result: "pushed" }
-  | { readonly result: "blocked" }
+  | { readonly result: "blocked"; readonly reason?: string }
   | { readonly result: "failed"; readonly reason: string };
 
 export interface PipelineDeps {
@@ -196,7 +196,7 @@ export function createPipeline(deps: PipelineDeps) {
               yield* deps.comment(snapshot.number, fixupRoundComment(rounds, max));
               console.log(`${prefix} → fix-up round ${rounds}/${max}`);
               const result = yield* deps.fixup(issue, action.brief);
-              if (result.result === "blocked") yield* handOver("the fix-up was blocked by the secret scan");
+              if (result.result === "blocked") yield* handOver(result.reason ?? "the fix-up was blocked by the secret scan");
               else if (result.result === "pushed") yield* execute(reduce(state(), { type: "FixupFinished", pr }));
               else {
                 console.log(`${prefix} fix-up failed: ${result.reason}`);

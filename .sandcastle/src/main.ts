@@ -892,8 +892,8 @@ export function workflowPermissionComment(rescueBranch: string): string {
     WORKFLOW_PERMISSION_MARKER,
     `**Push rejected: the orchestrator's GitHub App does not have \`workflows\` permission.**`,
     "",
-    "The agent's implementation is complete, but GitHub refused every push attempt because the branch " +
-      "touches `.github/workflows/` and the author App has not been granted the `workflows` permission. " +
+    "GitHub refused the push because the branch touches `.github/workflows/` and the author App has " +
+      "not been granted the `workflows` permission. " +
       "This is a permanent rejection — retrying would produce the same result.",
     "",
     `The commits are on the local branch \`${rescueBranch}\` in the orchestrator's checkout. ` +
@@ -971,6 +971,17 @@ export const fixupIssue = (
       // The next fix-up resets the local branch to the remote one (#237).
       Effect.tapError(() => rescueAndReport(n, issues, gitGuard, mode, NEXT_FIXUP)),
     );
+    if ("permissionDenied" in pushed) {
+      // The App cannot push workflow changes (#277). Keep the fix-up commits (the next fix-up
+      // resets the local branch to the remote one) and say what happened.
+      const rescued = yield* rescueCommits(n, gitGuard, mode);
+      if (rescued) {
+        yield* issues.comment(n, `During a fix-up of the open PR:\n\n${workflowPermissionComment(rescued)}`).pipe(
+          orLog(`[${mode}] #${n} could not post the workflow-permission comment:`),
+        );
+      }
+      return { result: "blocked", reason: "the push was rejected: the App lacks the `workflows` permission" } as const;
+    }
     return pushed.pushed ? ({ result: "pushed" } as const) : ({ result: "blocked" } as const);
   }).pipe(Effect.catch((err) => Effect.succeed({ result: "failed", reason: String(causeOf(err)) } as const)));
 };

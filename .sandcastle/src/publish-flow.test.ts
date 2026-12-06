@@ -204,9 +204,31 @@ test("a push rejected for missing workflows permission makes one attempt and par
     // The comment that would be posted names the rescue branch
     assert.ok(workflowPermissionComment(result.branch!).includes(rescue!));
     assert.ok(workflowPermissionComment(result.branch!).includes(WORKFLOW_PERMISSION_MARKER));
+    assert.doesNotMatch(workflowPermissionComment(result.branch!), /every push attempt/);
     // The rescue branch survives the next claim
     await Effect.runPromise(resetAgentBranchEffect(7, w.gitGuard.run));
     assert.equal(w.git("log", "-1", "--format=%s", rescue!), "work");
+  });
+});
+
+test("a fix-up push rejected for the workflows permission is rescued and handed over, not called a secret block", () => {
+  const permissionErr = Object.assign(new Error("Command failed: git push"), {
+    stderr: "! [remote rejected] (refusing to allow a GitHub App to create or update workflow `.github/workflows/x.yml` without `workflows` permission)\n",
+  });
+  return inWorld({ commit: "fix", push: () => permissionErr }, async (w) => {
+    w.git("push", "-q", "origin", `main:refs/heads/${BRANCH}`);
+    const result = await Effect.runPromise(fixupIssue(7, "CI failed", {
+      issues: w.issues, runner: Effect.succeed(w.runner), base: "main", mode: "afk",
+      gitGuard: w.gitGuard, knownSecrets: [], sleep: noSleep,
+    }));
+    assert.equal(result.result, "blocked");
+    assert.match((result as { reason?: string }).reason ?? "", /workflows` permission/);
+    assert.deepEqual(w.calls, { sandbox: 1, push: 1 });
+    const [rescue] = w.rescueBranches();
+    await Effect.runPromise(syncAgentBranchEffect(7, w.gitGuard.run));
+    assert.equal(w.git("log", "-1", "--format=%s", rescue!), "fix");
+    assert.ok(w.comments().includes(rescue!));
+    assert.ok(w.comments().includes(WORKFLOW_PERMISSION_MARKER));
   });
 });
 

@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { Effect } from "effect";
 import {
@@ -133,6 +133,24 @@ test("a fix-up blocked by the secret scan goes straight to a human", async () =>
   const h = harness({ snap: () => snapshot({ checks: [red] }), fixups: [{ result: "blocked" }] });
   await h.settle();
   assert.deepEqual(h.log, ["fixup", `add ${HUMAN_LABEL}`]);
+});
+
+test("a blocked fix-up names its own reason when it has one, not the secret scan", async () => {
+  const lines: string[] = [];
+  const log = mock.method(console, "log", (...args: unknown[]) => { lines.push(args.join(" ")); });
+  try {
+    const h = harness({
+      snap: () => snapshot({ checks: [red] }),
+      fixups: [{ result: "blocked", reason: "the push was rejected: the App lacks the `workflows` permission" }],
+    });
+    await h.settle();
+    assert.deepEqual(h.log, ["fixup", `add ${HUMAN_LABEL}`]);
+  } finally {
+    log.mock.restore();
+  }
+  const parked = lines.filter((l) => l.includes("parked for a human")).join("\n");
+  assert.match(parked, /the App lacks the `workflows` permission/);
+  assert.doesNotMatch(parked, /secret scan/);
 });
 
 test("changes requested: the review is posted and fed to a fix-up", async () => {
