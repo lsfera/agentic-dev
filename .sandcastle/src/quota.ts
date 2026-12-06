@@ -1,6 +1,6 @@
 /**
  * Quota classifier: maps agent/reviewer output to a deferral result when
- * Claude has hit a session or weekly usage limit.
+ * Claude has hit a usage limit (session, weekly, 5-hour, ...).
  *
  * Pure, no I/O — classifyQuota(text, now) returns either { limited: false }
  * or { limited: true, resetAt: Date | null }. The caller decides the deferral
@@ -25,14 +25,20 @@ export type QuotaResult = QuotaLimited | QuotaOk;
 /** Default defer delay (ms) when no reset time can be parsed from the message. */
 export const DEFAULT_QUOTA_DEFER_MS = 30 * 60_000;
 
-/** Substrings (lowercase) that identify a Claude usage-limit message. */
-const QUOTA_TRIGGERS = ["session limit", "weekly limit"];
+/**
+ * Wordings of a Claude usage-limit message. Anchored on the CLI's own phrasing,
+ * so output that merely mentions "session limit" (a doc edit, say) is not a limit:
+ * - "You've hit your session limit · resets 12:20pm (UTC)" (also weekly, 5-hour, Opus)
+ * - "Claude AI usage limit reached|1760000000" (older form, reset as epoch seconds)
+ */
+const HIT_LIMIT_RE = /you['\u2019]ve hit your [\w-]+ limit/i;
+const LEGACY_LIMIT_RE = /usage limit reached\|(\d{9,11})/i;
+const USAGE_LIMIT_RE = /usage limit reached/i;
 
 /**
- * Regex that extracts the reset clock time and timezone from a Claude
- * usage-limit message, e.g. "resets 12:20pm (UTC)" or "resets 3:00pm (Europe/Rome)".
+ * Reset clock time and timezone, e.g. "resets 12:20pm (UTC)", "resets 4pm (Europe/Rome)".
  */
-const RESET_RE = /resets\s+(\d{1,2}):(\d{2})(am|pm)\s*\(([^)]+)\)/i;
+const RESET_RE = /resets\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)/i;
 
 /**
  * Pure classifier: does `text` represent a Claude usage-limit error?
@@ -41,10 +47,12 @@ const RESET_RE = /resets\s+(\d{1,2}):(\d{2})(am|pm)\s*\(([^)]+)\)/i;
  * @param now    Reference time (default: current wall clock). Injected for tests.
  */
 export function classifyQuota(text: string, now: Date = new Date()): QuotaResult {
-  const lower = text.toLowerCase();
-  if (!QUOTA_TRIGGERS.some((p) => lower.includes(p))) {
-    return { limited: false };
+  const legacy = text.match(LEGACY_LIMIT_RE);
+  if (legacy) {
+    const at = new Date(Number(legacy[1]) * 1000);
+    return { limited: true, resetAt: at > now ? at : null };
   }
+  if (!HIT_LIMIT_RE.test(text) && !USAGE_LIMIT_RE.test(text)) return { limited: false };
   return { limited: true, resetAt: parseResetTime(text, now) };
 }
 
@@ -56,7 +64,7 @@ function parseResetTime(text: string, now: Date): Date | null {
 
   const [, hourStr, minuteStr, period, tzName] = match;
   let hour = parseInt(hourStr, 10);
-  const minute = parseInt(minuteStr, 10);
+  const minute = minuteStr === undefined ? 0 : parseInt(minuteStr, 10);
 
   // Convert 12-hour → 24-hour
   if (period.toLowerCase() === "am") {
@@ -100,9 +108,9 @@ function nextOccurrenceInZone(hour: number, minute: number, tzName: string, now:
 }
 
 /**
- * Convert a wall-clock datetime in the given timezone to a UTC Date.
- * Uses Intl to find the offset at the approximate time, then corrects for DST.
- * Returns null if conversion fails.
+ * Convert a wall-clock datetime in the given timezone to the UTC instant it names.
+ * The zone's offset is measured at a first guess and again at the corrected
+ * instant, which settles it across a DST change. Returns null on failure.
  */
 function wallClockToUtc(
   year: number,
@@ -113,44 +121,24 @@ function wallClockToUtc(
   tzName: string,
 ): Date | null {
   try {
-    // Step 1: Treat the local datetime as UTC to get a rough starting point.
-    // Date.UTC auto-normalises overflow (e.g. day 32 → next month).
-    const roughMs = Date.UTC(year, month - 1, day, hour, minute, 0);
-    const rough = new Date(roughMs);
-
     const fmt = new Intl.DateTimeFormat("en-US", {
       timeZone: tzName,
-      year: "numeric",
-      month: "numeric",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
+      hourCycle: "h23",
+      year: "numeric", month: "numeric", day: "numeric",
+      hour: "numeric", minute: "numeric", second: "numeric",
     });
-
-    const getTimeParts = (d: Date) => {
-      const parts = fmt.formatToParts(d);
-      const get = (type: string) =>
-        parseInt(parts.find((p) => p.type === type)?.value ?? "0", 10);
-      return { h: get("hour") % 24, m: get("minute"), s: get("second") };
+    /** Offset of the zone from UTC at instant `ms`, in ms (local wall clock read as UTC, minus `ms`). */
+    const offsetAt = (ms: number): number => {
+      const parts = fmt.formatToParts(new Date(ms));
+      const get = (type: string) => parseInt(parts.find((p) => p.type === type)?.value ?? "0", 10);
+      const local = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+      return local - Math.floor(ms / 1000) * 1000;
     };
-
-    // Step 2: Find the offset between the rough UTC's local representation and the target.
-    const tzTime = getTimeParts(rough);
-    const diffMs =
-      ((hour - tzTime.h) * 3600 + (minute - tzTime.m) * 60 - tzTime.s) * 1000;
-    const candidate = new Date(roughMs + diffMs);
-
-    // Step 3: Verify (DST transitions can shift the result by ±1 h).
-    const verified = getTimeParts(candidate);
-    if (verified.h !== hour || verified.m !== minute) {
-      const residualMs =
-        ((hour - verified.h) * 3600 + (minute - verified.m) * 60) * 1000;
-      return new Date(candidate.getTime() + residualMs);
-    }
-
-    return candidate;
+    // Date.UTC normalises overflow, e.g. day 32 becomes the 1st of the next month.
+    const asIfUtc = Date.UTC(year, month - 1, day, hour, minute, 0);
+    let instant = asIfUtc - offsetAt(asIfUtc);
+    instant = asIfUtc - offsetAt(instant);
+    return new Date(instant);
   } catch {
     return null;
   }

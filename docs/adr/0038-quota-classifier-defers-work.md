@@ -1,7 +1,6 @@
-# ADR-0038: Quota classifier defers work instead of failing it
+# Quota classifier defers work instead of failing it
 
-## Status
-Accepted
+**Status:** Accepted. Extends ADR-0034 and ADR-0037.
 
 ## Context
 Claude has session and weekly usage limits. When an in-flight sandbox or reviewer
@@ -26,13 +25,14 @@ Add a pure quota classifier (`quota.ts`) and wire quota-aware paths into
 the orchestrator:
 
 ### Classifier (`quota.ts`)
-`classifyQuota(text, now)` checks for `"session limit"` or `"weekly limit"` substrings
-(case-insensitive). If found, it parses the reset clock time and timezone from the
-message using a regex, resolves it to the next UTC instant that wall clock occurs in
-the named timezone (via `Intl.DateTimeFormat`), and returns
-`{ limited: true, resetAt: Date | null }`. When the reset time cannot be parsed (or
-the timezone is unknown), `resetAt` is `null` and the caller defers by a default
-30-minute delay.
+`classifyQuota(text, now)` recognises the CLI's own wording: "You've hit your <session|weekly|5-hour|Opus|...> limit"
+and "usage limit reached" (the older form may carry its reset as epoch seconds). Output that
+merely mentions a session limit is not a limit. It parses the reset clock time and timezone
+("resets 12:20pm (UTC)", minutes optional), resolves it to the next UTC instant that wall clock
+occurs in the named zone (via `Intl.DateTimeFormat`, correct for zones ahead of UTC and across a
+DST change), and returns `{ limited: true, resetAt: Date | null }`. When the reset time cannot be
+parsed (or the timezone is unknown), `resetAt` is `null` and the caller defers by a default
+30 minutes. A weekly limit may word its reset differently; that case falls back to the default delay.
 
 ### Quota state (`main.ts`)
 An in-process `quotaUntil: Date | null` variable is set whenever a limited sandbox run
@@ -59,6 +59,14 @@ and returns `{ deferred: true }`. Callers (non-pipeline `handleIssue` and
 the handled marker — so the next scan after the quota resets reviews the PR again.
 The `agent:in-review` label is left on the issue to enable restart recovery via the
 boot reconcile (ADR-0021).
+
+## Limits
+
+- Without `AGENTIC_PIPELINE=1`, a quota-limited inline review is not retried within the run:
+  the PR keeps `agent:in-review` and is re-reviewed by the boot reconcile after a restart.
+- The classifier assumes the limit surfaces in the error message of the sandbox run. If the
+  agent instead exits normally with the message only in its output, that run is not classified.
+- Fix-up runs are not quota-aware: a limited fix-up counts as a failed round.
 
 ## Consequences
 - A Claude usage-limit error no longer burns the retry budget or routes work to a

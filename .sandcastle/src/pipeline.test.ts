@@ -38,6 +38,8 @@ const changes: ReviewResult = {
 function harness(opts: {
   snap?: () => PrSnapshot;
   review?: ReviewResult;
+  /** Results handed out one per review, before falling back to `review`. */
+  reviews?: ReviewResult[];
   fixups?: FixupResult[];
   syncedSha?: string;
   mergeFails?: boolean;
@@ -49,6 +51,7 @@ function harness(opts: {
   const comments: string[] = [];
   const briefs: string[] = [];
   const fixups = [...(opts.fixups ?? [])];
+  const queued = [...(opts.reviews ?? [])];
   const note = (entry: string) => Effect.sync(() => { log.push(entry); });
   const deps: PipelineDeps = {
     policy: { concurrency: 1, mode: "afk", pipeline: true, ...opts.policy },
@@ -58,7 +61,7 @@ function harness(opts: {
     removeLabel: (_n, label) => note(`remove ${label}`),
     failureDetails: () => Effect.succeed("test job failed"),
     syncBranch: () => Effect.succeed(opts.syncedSha ?? "aaa"),
-    review: () => note("review").pipe(Effect.as(opts.review ?? pass)),
+    review: () => note("review").pipe(Effect.map(() => queued.shift() ?? opts.review ?? pass)),
     postReview: () => note("post review"),
     dailyCap: opts.dailyCap,
     mergeFacts: () =>
@@ -310,4 +313,24 @@ test("paused=false → auto-merge proceeds normally", async () => {
   const h = harnessWithPaused(() => false);
   await h.settle();
   assert.ok(h.log.some((e) => e.startsWith("auto-merge")), "must auto-merge when not paused");
+});
+
+const limited: ReviewResult = { verdict: "changes-requested", output: null, conclusive: false, deferred: true };
+
+test("a quota-limited review posts nothing, hands nothing over and leaves no handled marker", async () => {
+  const h = harness({ reviews: [limited] });
+  await h.settle();
+  assert.ok(h.log.includes("review"));
+  assert.ok(!h.log.includes("post review"), h.log.join(","));
+  assert.ok(!h.log.includes(`add ${HUMAN_LABEL}`), h.log.join(","));
+  assert.ok(!h.log.some((l) => l.startsWith("auto-merge")));
+  assert.equal(h.comments.some((c) => c.includes("agentic:pipeline-handled")), false);
+});
+
+test("after a quota-limited review the next scan reviews the same commit again", async () => {
+  const h = harness({ reviews: [limited] });
+  await h.settle();
+  assert.notEqual(await h.tick(), null, "the PR must come back to the pipeline");
+  assert.equal(h.log.filter((l) => l === "review").length, 2);
+  assert.ok(h.log.some((l) => l.startsWith("auto-merge")), h.log.join(","));
 });

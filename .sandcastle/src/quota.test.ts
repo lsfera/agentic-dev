@@ -109,3 +109,49 @@ test("classifyQuota: AFk-run sample from the issue (14:06 UTC, limit resets 16:0
   assert.equal(result.limited, true);
   assert.equal(result.resetAt!.toISOString(), "2026-12-06T16:00:00.000Z");
 });
+
+// --- zones ahead of UTC: the date must follow the zone, not UTC ---
+test("classifyQuota: a zone ahead of UTC resolves to the right day (Pacific/Auckland, UTC+13 in December)", () => {
+  const early = new Date("2026-12-06T00:00:00.000Z"); // 13:00 on the 6th in Auckland
+  // 11pm on the 6th in Auckland = 10:00 UTC the same UTC day.
+  assert.equal(classifyQuota("You've hit your session limit · resets 11:00pm (Pacific/Auckland)", early).limited && (classifyQuota("You've hit your session limit · resets 11:00pm (Pacific/Auckland)", early) as { resetAt: Date }).resetAt.toISOString(), "2026-12-06T10:00:00.000Z");
+  const late = new Date("2026-12-06T20:00:00.000Z"); // 09:00 on the 7th in Auckland
+  const r = classifyQuota("You've hit your session limit · resets 11:00pm (Pacific/Auckland)", late);
+  assert.equal(r.limited && r.resetAt!.toISOString(), "2026-12-07T10:00:00.000Z");
+});
+
+test("classifyQuota: Asia/Tokyo and Asia/Kolkata (half-hour offset)", () => {
+  const early = new Date("2026-12-06T00:00:00.000Z");
+  const tokyo = classifyQuota("You've hit your session limit · resets 6:00pm (Asia/Tokyo)", early);
+  assert.equal(tokyo.limited && tokyo.resetAt!.toISOString(), "2026-12-06T09:00:00.000Z");
+  const kolkata = classifyQuota("You've hit your session limit · resets 9:30am (Asia/Kolkata)", early);
+  assert.equal(kolkata.limited && kolkata.resetAt!.toISOString(), "2026-12-06T04:00:00.000Z");
+});
+
+test("classifyQuota: a reset across a DST change uses the offset in force at the reset", () => {
+  // Europe/Rome springs forward on 2027-03-28 (CET UTC+1 -> CEST UTC+2). 4pm that day is 14:00 UTC.
+  const before = new Date("2027-03-27T20:00:00.000Z");
+  const r = classifyQuota("You've hit your session limit · resets 4:00pm (Europe/Rome)", before);
+  assert.equal(r.limited && r.resetAt!.toISOString(), "2027-03-28T14:00:00.000Z");
+});
+
+// --- wordings ---
+test("classifyQuota: other limit wordings are limits", () => {
+  assert.equal(classifyQuota("You've hit your 5-hour limit · resets 4pm (UTC)", NOW).limited, true);
+  assert.equal(classifyQuota("You\u2019ve hit your Opus limit · resets 4:00pm (UTC)", NOW).limited, true);
+  const noMinutes = classifyQuota("You've hit your session limit · resets 4pm (UTC)", NOW);
+  assert.equal(noMinutes.limited && noMinutes.resetAt!.toISOString(), "2026-12-06T16:00:00.000Z");
+});
+
+test("classifyQuota: the older 'usage limit reached|<epoch>' form carries its reset", () => {
+  const epoch = Math.floor(new Date("2026-12-06T18:00:00.000Z").getTime() / 1000);
+  const r = classifyQuota(`Claude AI usage limit reached|${epoch}`, NOW);
+  assert.equal(r.limited && r.resetAt!.toISOString(), "2026-12-06T18:00:00.000Z");
+  const plain = classifyQuota("Claude AI usage limit reached", NOW);
+  assert.deepEqual(plain, { limited: true, resetAt: null });
+});
+
+test("classifyQuota: output that merely mentions a session limit is not a limit", () => {
+  assert.deepEqual(classifyQuota("Edited docs: explains what a session limit and a weekly limit are.", NOW), { limited: false });
+  assert.deepEqual(classifyQuota("rate limit exceeded, retry later", NOW), { limited: false });
+});
