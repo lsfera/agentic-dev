@@ -129,22 +129,41 @@ jobs:
       - name: Join both architectures into one manifest
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           STAGING="ghcr.io/${GITHUB_REPOSITORY,,}/devcontainer:build-${GITHUB_RUN_ID}"
+          # Separate the immutable sha tag from mutable ones (latest, branch, semver).
           # metadata-action emits one tag per line.
-          tags=()
+          sha_tags=()
+          mutable_tags=()
           while IFS= read -r t; do
-            [ -n "$t" ] && tags+=(--tag "$t")
+            [ -n "$t" ] || continue
+            if [[ "$t" == *":sha-"* ]]; then
+              sha_tags+=(--tag "$t")
+            else
+              mutable_tags+=(--tag "$t")
+            fi
           done <<< "$TAGS"
-          docker buildx imagetools create "${tags[@]}" "$STAGING-amd64" "$STAGING-arm64"
+          # Always publish the immutable sha tag so every main commit is addressable.
+          docker buildx imagetools create "${sha_tags[@]}" "$STAGING-amd64" "$STAGING-arm64"
+          # Only move mutable tags (latest, branch, semver) when this commit is still
+          # the HEAD of its branch — prevents a slower older run from overwriting a
+          # newer build's mutable tags (#275).
+          if [[ "${GITHUB_REF_TYPE}" == "branch" ]]; then
+            HEAD_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq '.object.sha')
+            if [[ "$GITHUB_SHA" != "$HEAD_SHA" ]]; then
+              echo "Skipping mutable tags: $GITHUB_SHA is not HEAD of $GITHUB_REF_NAME (HEAD is $HEAD_SHA)"
+              exit 0
+            fi
+          fi
+          [ ${#mutable_tags[@]} -gt 0 ] && \
+            docker buildx imagetools create "${mutable_tags[@]}" "$STAGING-amd64" "$STAGING-arm64"
 
       - name: Check the published manifest has both platforms
-        env:
-          TAGS: ${{ steps.meta.outputs.tags }}
         run: |
-          first="$(head -n1 <<< "$TAGS")"
-          platforms="$(docker buildx imagetools inspect "$first" \
+          SHA_TAG="ghcr.io/${GITHUB_REPOSITORY,,}/devcontainer:sha-${GITHUB_SHA::7}"
+          platforms="$(docker buildx imagetools inspect "$SHA_TAG" \
             --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}}{{println}}{{end}}')"
           for p in linux/amd64 linux/arm64; do
-            grep -qx "$p" <<< "$platforms" || { echo "$first is missing $p" >&2; exit 1; }
+            grep -qx "$p" <<< "$platforms" || { echo "$SHA_TAG is missing $p" >&2; exit 1; }
           done
