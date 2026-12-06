@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Effect } from "effect";
 import {
   PIPELINE_MARKER, HUMAN_LABEL, ciVerdict, createPipeline, describeFailures, handledMarker,
-  type CheckEntry, type PipelineDeps, type PrSnapshot, type ReviewResult, type FixupResult,
+  type CheckEntry, type PipelineDeps, type PrMergeFacts, type PrSnapshot, type ReviewResult, type FixupResult,
 } from "./pipeline.ts";
 import { fixupRoundComment } from "./fixup-rounds.ts";
 import { IN_REVIEW_LABEL, type Policy } from "./reduce.ts";
@@ -41,6 +41,8 @@ function harness(opts: {
   fixups?: FixupResult[];
   syncedSha?: string;
   mergeFails?: boolean;
+  facts?: Partial<PrMergeFacts> | "unreadable";
+  dailyCap?: number;
   policy?: Partial<Policy>;
 } = {}) {
   const log: string[] = [];
@@ -58,6 +60,14 @@ function harness(opts: {
     syncBranch: () => Effect.succeed(opts.syncedSha ?? "aaa"),
     review: () => note("review").pipe(Effect.as(opts.review ?? pass)),
     postReview: () => note("post review"),
+    dailyCap: opts.dailyCap,
+    mergeFacts: () =>
+      opts.facts === "unreadable"
+        ? Effect.fail(new Error("gh down"))
+        : Effect.succeed({
+            branchUpToDate: true, changedLines: 20, changedFiles: ["src/a.ts"], labels: [], autoMergesToday: 0,
+            ...opts.facts,
+          }),
     enableAutoMerge: (_n, sha) => (opts.mergeFails ? Effect.fail(new Error("no")) : note(`auto-merge ${sha}`)),
     fixup: (_n, brief) => Effect.sync(() => { briefs.push(brief); log.push("fixup"); return fixups.shift() ?? { result: "pushed" }; }),
   };
@@ -213,4 +223,49 @@ test("failure details withhold a log containing a secret and survive an unreadab
   assert.doesNotMatch(leaked, /s3cr3t/);
   const unreadable = await Effect.runPromise(describeFailures(failed, () => Effect.fail(new Error("403")), known));
   assert.match(unreadable, /- test/);
+});
+
+const merged = (log: string[]) => log.some((l) => l.startsWith("auto-merge"));
+
+test("a green, reviewed, small PR is auto-merged", async () => {
+  const h = harness();
+  await h.settle();
+  assert.equal(merged(h.log), true);
+});
+
+for (const [name, facts, reason] of [
+  ["a protected path", { changedFiles: ["src/a.ts", ".github/workflows/ci.yml"] }, "protected path: .github/workflows/ci.yml"],
+  ["too many lines", { changedLines: 301 }, "301 changed lines"],
+  ["a stale branch", { branchUpToDate: false }, "not up to date"],
+  ["the daily cap", { autoMergesToday: 5 }, "daily cap reached"],
+  ["a risk:high PR label", { labels: ["risk:high"] }, "risk:high"],
+] as const) {
+  test(`the merge policy hands the PR to a human on ${name}`, async () => {
+    const h = harness({ facts });
+    await h.settle();
+    assert.equal(merged(h.log), false);
+    assert.ok(h.log.includes(`add ${HUMAN_LABEL}`));
+    assert.ok(h.comments.some((c) => c.includes("Not auto-merging") && c.includes(reason)), h.comments.join("\n"));
+  });
+}
+
+test("a risk:high label on the issue also stops the merge", async () => {
+  const h = harness({ snap: () => snapshot({ issueLabels: ["risk:high"] }) });
+  await h.settle();
+  assert.equal(merged(h.log), false);
+  assert.ok(h.log.includes(`add ${HUMAN_LABEL}`));
+});
+
+test("a configured daily cap of 0 sends every PR to a human", async () => {
+  const h = harness({ dailyCap: 0 });
+  await h.settle();
+  assert.equal(merged(h.log), false);
+});
+
+test("unreadable merge facts mean no auto-merge", async () => {
+  const h = harness({ facts: "unreadable" });
+  await h.settle();
+  assert.equal(merged(h.log), false);
+  assert.ok(h.log.includes(`add ${HUMAN_LABEL}`));
+  assert.ok(h.comments.some((c) => c.includes("could not be read")));
 });

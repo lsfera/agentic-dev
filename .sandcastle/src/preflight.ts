@@ -64,6 +64,48 @@ export const checkBranchProtection = (
     return assessProtection({ classic, rules });
   });
 
+/**
+ * Pure: warnings about required reviews. Auto-merge waits for them, and the
+ * factory's PRs are authored by the author App, so a required approval or a
+ * code-owner review means every PR stalls until a person acts.
+ */
+export function assessReviewRequirements(classic: unknown | null, rules: unknown | null): string[] {
+  const notes: string[] = [];
+  const reviews = (classic as { required_pull_request_reviews?: Record<string, unknown> } | null)
+    ?.required_pull_request_reviews;
+  if (reviews) {
+    const count = Number(reviews.required_approving_review_count ?? 0);
+    if (count > 0) notes.push(`branch protection requires ${count} approving review(s): auto-merge waits for a person`);
+    if (reviews.require_code_owner_reviews === true) {
+      notes.push("code-owner reviews are required: auto-merge waits for the owners");
+    }
+  }
+  const rule = Array.isArray(rules)
+    ? (rules as { type?: string; parameters?: Record<string, unknown> }[]).find((r) => r?.type === "pull_request")
+    : undefined;
+  if (rule) {
+    const count = Number(rule.parameters?.required_approving_review_count ?? 0);
+    if (count > 0) notes.push(`a ruleset requires ${count} approving review(s): auto-merge waits for a person`);
+    if (rule.parameters?.require_code_owner_review === true) {
+      notes.push("a ruleset requires code-owner review: auto-merge waits for the owners");
+    }
+  }
+  return notes;
+}
+
+/** Read the review requirements for `base`. Never fails; unreadable means no notes. */
+export const checkReviewRequirements = (
+  exec: ShellExec,
+  base: string,
+  repo?: string,
+): Effect.Effect<string[]> =>
+  Effect.gen(function* () {
+    const root = repo ? `repos/${repo}` : "repos/{owner}/{repo}";
+    const classic = yield* readJson(exec, [`${root}/branches/${base}/protection`]);
+    const rules = yield* readJson(exec, [`${root}/rules/branches/${base}`]);
+    return assessReviewRequirements(classic, rules);
+  });
+
 /** Decide what to do with a failing verdict: refuse (strict) or warn. */
 export function protectionAction(
   verdict: ProtectionVerdict,

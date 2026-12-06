@@ -10,7 +10,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { Effect } from "effect";
 import { GhError } from "./errors.ts";
-import type { CheckEntry, PrSnapshot } from "./pipeline.ts";
+import type { CheckEntry, PrMergeFacts, PrSnapshot } from "./pipeline.ts";
 import { READY_LABEL, agentBranchIssue, type Issue, type Pr, type CiStatus, type ReviewOutput } from "./reduce.ts";
 
 const exec = promisify(execFile);
@@ -252,6 +252,37 @@ export class IssueSource {
         checks: (pr.statusCheckRollup ?? []).map(toCheckEntry),
         ownComments: pr.comments.filter((c) => c.viewerDidAuthor).map((c) => c.body),
         issueLabels: issue.labels.map((l) => l.name),
+      })),
+    );
+  }
+
+  /**
+   * What merge-policy.ts needs to know about the PR of `agent/issue-N` at
+   * `headSha`. A failure propagates: the caller must not merge on a guess.
+   * A renamed file lists only its new path here.
+   */
+  prMergeFacts(issueId: number, headSha: string, base: string): Effect.Effect<PrMergeFacts, GhError> {
+    const today = new Date().toISOString().slice(0, 10);
+    return Effect.all([
+      this.ghJson<{ additions: number; deletions: number; files: { path: string }[]; labels: { name: string }[] }>(
+        "prMergeFacts",
+        ["pr", "view", `agent/issue-${issueId}`, "--json", "additions,deletions,files,labels"],
+      ),
+      this.ghJson<number>(
+        "prMergeFacts",
+        ["api", `${this.apiRepo}/compare/${base}...${headSha}`, "--jq", ".behind_by"],
+      ),
+      this.ghJson<ListedPr[]>("prMergeFacts", [
+        "pr", "list", "--state", "merged", "--search", `merged:>=${today}`,
+        "--json", "headRefName,isCrossRepository", "--limit", "100",
+      ]),
+    ]).pipe(
+      Effect.map(([pr, behindBy, merged]) => ({
+        branchUpToDate: behindBy === 0,
+        changedLines: pr.additions + pr.deletions,
+        changedFiles: pr.files.map((f) => f.path),
+        labels: pr.labels.map((l) => l.name),
+        autoMergesToday: merged.filter((m) => factoryIssue(m) !== null).length,
       })),
     );
   }

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Effect } from "effect";
 import {
-  assessProtection, checkBranchProtection, protectionAction, assessHeadroom, checkHeadroom,
+  assessProtection, assessReviewRequirements, checkBranchProtection, protectionAction, assessHeadroom, checkHeadroom,
 } from "./preflight.ts";
 
 test("classic protection with contexts is ok", () => {
@@ -88,4 +88,23 @@ test("checkHeadroom probes only when a valid compressing mode is set", async () 
 test("checkHeadroom treats a throwing probe as unreachable", async () => {
   const probe = async () => { throw new Error("boom"); };
   assert.equal((await Effect.runPromise(checkHeadroom("conservative", probe))).action, "disable");
+});
+
+test("assessReviewRequirements: classic protection with approvals or code owners warns", () => {
+  assert.deepEqual(assessReviewRequirements({ required_status_checks: { contexts: ["ci"] } }, []), []);
+  const notes = assessReviewRequirements(
+    { required_pull_request_reviews: { required_approving_review_count: 1, require_code_owner_reviews: true } },
+    null,
+  );
+  assert.equal(notes.length, 2);
+  assert.match(notes[0], /1 approving review/);
+  assert.match(notes[1], /code-owner/);
+});
+
+test("assessReviewRequirements: a ruleset's pull_request rule warns", () => {
+  const notes = assessReviewRequirements(null, [
+    { type: "pull_request", parameters: { required_approving_review_count: 2, require_code_owner_review: true } },
+  ]);
+  assert.equal(notes.length, 2);
+  assert.deepEqual(assessReviewRequirements(null, [{ type: "pull_request", parameters: { required_approving_review_count: 0 } }]), []);
 });
