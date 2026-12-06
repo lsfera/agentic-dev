@@ -6,7 +6,8 @@
  *
  * Run: npm test (picks up all *.test.ts files in the test script)
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildAgentInput, isTransientAgentError } from "./sandbox-runner.ts";
@@ -116,14 +117,13 @@ test("network is undefined when not provided", () => {
   assert.equal(input.network, undefined);
 });
 
-test("promptArgs MEMORY_CONTEXT carries the caller-supplied memory context", () => {
-  const input = buildAgentInput({}, STUB_ISSUE, "[gotcha] Watch the MTU.");
-  assert.equal(input.promptArgs["MEMORY_CONTEXT"], "[gotcha] Watch the MTU.");
-});
-
-test("promptArgs MEMORY_CONTEXT defaults to the no-memory placeholder when omitted", () => {
-  const input = buildAgentInput({}, STUB_ISSUE);
-  assert.equal(input.promptArgs["MEMORY_CONTEXT"], "(no prior memory for this repo)");
+test("no prompt asks for, or is given, cross-run memory (removed)", () => {
+  assert.equal(buildAgentInput({}, STUB_ISSUE).promptArgs["MEMORY_CONTEXT"], undefined);
+  const dir = dirname(buildAgentInput({}, STUB_ISSUE).promptFile);
+  for (const f of readdirSync(dir).filter((n) => n.endsWith(".md"))) {
+    const text = readFileSync(join(dir, f), "utf8");
+    assert.doesNotMatch(text, /MEMORY_CONTEXT|<repo-convention>|<gotcha>/, f);
+  }
 });
 
 test("claude tier: no sandboxEnv override when HEADROOM_MODE is off (default)", () => {
@@ -338,7 +338,7 @@ for (const tier of ["claude", "local"] as const) {
     assert.doesNotMatch(text, /\.sandcastle/, "this repo's layout");
     assert.doesNotMatch(text, /\bnpm\b/, "one ecosystem's test command");
     assert.doesNotMatch(text, /\bTypeScript\b/i, "one language");
-    for (const key of ["ISSUE_NUMBER", "ISSUE_TITLE", "ISSUE_BODY", "MEMORY_CONTEXT"]) {
+    for (const key of ["ISSUE_NUMBER", "ISSUE_TITLE", "ISSUE_BODY"]) {
       assert.ok(text.includes(`{{${key}}}`), `missing {{${key}}}`);
     }
     assert.match(text, /<promise>ISSUE_COMPLETE<\/promise>/);
@@ -363,7 +363,7 @@ for (const tier of ["claude", "local"] as const) {
 
 for (const tier of ["claude", "local"] as const) {
   test(`a fix-up on the ${tier} tier uses its own prompt and passes the brief`, () => {
-    const input = buildAgentInput({ tier }, STUB_ISSUE, undefined, "CI failed on the pull request.");
+    const input = buildAgentInput({ tier }, STUB_ISSUE, "CI failed on the pull request.");
     assert.match(input.promptFile, new RegExp(`fixup-${tier}\\.md$`));
     assert.equal(input.promptArgs.FIXUP_BRIEF, "CI failed on the pull request.");
     const prompt = readFileSync(input.promptFile, "utf8");
@@ -391,7 +391,7 @@ test("claude tier: prompt-claude.md references {{RAG_HINT}}", () => {
 });
 
 test("claude fixup prompt references {{RAG_HINT}}", () => {
-  const input = buildAgentInput({ tier: "claude" }, STUB_ISSUE, undefined, "fix it");
+  const input = buildAgentInput({ tier: "claude" }, STUB_ISSUE, "fix it");
   const text = readFileSync(input.promptFile, "utf8");
   assert.ok(text.includes("{{RAG_HINT}}"), "fixup-claude.md must include {{RAG_HINT}}");
 });
@@ -433,7 +433,7 @@ test("local tier: prompt-local.md references {{RAG_HINT}}", () => {
 });
 
 test("local tier fixup prompt references {{RAG_HINT}}", () => {
-  const input = buildAgentInput({ tier: "local" }, STUB_ISSUE, undefined, "fix it");
+  const input = buildAgentInput({ tier: "local" }, STUB_ISSUE, "fix it");
   const text = readFileSync(input.promptFile, "utf8");
   assert.ok(text.includes("{{RAG_HINT}}"), "fixup-local.md must include {{RAG_HINT}}");
 });

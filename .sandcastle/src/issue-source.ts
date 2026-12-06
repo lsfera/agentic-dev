@@ -282,71 +282,9 @@ export class IssueSource {
   }
 
   /**
-   * Find the open issue carrying `label`, or null if none exists. Used for
-   * label-discovered singleton issues (e.g. the pinned memory issue, #22).
-   * If a create-race ever produces more than one, the lowest-numbered issue
-   * is treated as canonical and the duplicate is left for a human to close —
-   * detect-and-converge rather than locking (ADR-0022).
-   */
-  findIssueByLabel(label: string): Effect.Effect<{ number: number } | null, GhError> {
-    return this.ghJson<{ number: number }[]>("findIssueByLabel", [
-      "issue", "list",
-      "--state", "open",
-      "--label", label,
-      "--json", "number",
-      "--limit", "50",
-    ]).pipe(
-      Effect.map((raw) => {
-        if (raw.length === 0) return null;
-        const number = Math.min(...raw.map((r) => r.number));
-        if (raw.length > 1) {
-          console.warn(
-            `[issue-source] multiple open issues carry label '${label}' — using the oldest (#${number})`,
-          );
-        }
-        return { number };
-      }),
-    );
-  }
-
-  /**
-   * Ensure a label exists so `--label X` on issue create/edit doesn't fail
-   * with "not found" — `gh issue create` never auto-creates labels itself.
-   * Idempotent (`--force`); best-effort — a failure here is swallowed and
-   * left for the caller's own `--label` flag to surface as a real error.
-   */
-  private ensureLabel(label: string): Effect.Effect<void> {
-    return this.gh("ensureLabel", ["label", "create", label, "--force"]).pipe(
-      Effect.asVoid,
-      Effect.catch(() => Effect.void),
-    );
-  }
-
-  /** Create a new issue with the given labels. Returns the new issue number. */
-  createIssue(opts: { title: string; body: string; labels: string[] }): Effect.Effect<number, GhError> {
-    return Effect.forEach(opts.labels, (label) => this.ensureLabel(label), { concurrency: "unbounded" }).pipe(
-      Effect.andThen(
-        this.gh("createIssue", [
-          "issue", "create",
-          "--title", opts.title,
-          "--body", opts.body,
-          ...opts.labels.flatMap((label) => ["--label", label]),
-        ]),
-      ),
-      Effect.flatMap(({ stdout }) => {
-        const url = stdout.trim();
-        const match = url.match(/\/issues\/(\d+)/);
-        return match
-          ? Effect.succeed(parseInt(match[1], 10))
-          : Effect.fail(new GhError({ op: "createIssue", cause: new Error(`could not parse issue number from gh output: ${url}`) }));
-      }),
-    );
-  }
-
-  /**
    * Bodies of the comments the orchestrator's own GitHub user wrote on an
    * issue, oldest first. Anyone can comment on a public repository, and these
-   * bodies feed agent prompts (memory, ADR-0022) and the retry budget, so
+   * bodies feed the retry budget and the pipeline's markers, so
    * everyone else's are dropped.
    */
   listComments(n: number): Effect.Effect<string[], GhError> {

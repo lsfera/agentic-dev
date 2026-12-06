@@ -1,6 +1,6 @@
 /**
  * Cross-run retry attempt persistence. Attempt counts used to live only in the
- * orchestrator's memory and reset on restart. They are now mirrored as hidden
+ * orchestrator's process and reset on restart. They are now mirrored as hidden
  * marker comments on the issue itself (GitHub is the durable state), so a crash
  * mid-retry cannot grant a fresh `maxRetries` budget.
  *

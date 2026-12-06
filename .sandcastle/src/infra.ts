@@ -26,12 +26,6 @@ export const causeOf = (err: unknown): unknown =>
     ? (err as { cause: unknown }).cause
     : err;
 
-/** A human-readable one-liner for a failure (stored in the memory entry). */
-export const noteOf = (err: unknown): string => {
-  const c = causeOf(err);
-  return c instanceof Error ? c.message : String(c);
-};
-
 /** Log-and-continue: turn any failure of `eff` into a console.error. */
 export const orLog =
   (message: string) =>

@@ -127,27 +127,6 @@ test("listMergedPrs: maps merged agent branches to success", async () => {
   ]);
 });
 
-test("findIssueByLabel: none → null; several → lowest number", async () => {
-  fakeGh("[]");
-  assert.equal(await run(new IssueSource().findIssueByLabel("x")), null);
-  fakeGh('[{"number":9},{"number":4},{"number":6}]');
-  assert.deepEqual(await run(new IssueSource().findIssueByLabel("x")), { number: 4 });
-});
-
-test("createIssue: parses the issue number from the URL gh prints", async () => {
-  fakeGh("https://github.com/o/r/issues/42");
-  assert.equal(await run(new IssueSource().createIssue({ title: "t", body: "b", labels: ["l"] })), 42);
-});
-
-test("createIssue: unparseable gh output → GhError", async () => {
-  fakeGh("not a url");
-  const err = await Effect.runPromise(
-    new IssueSource().createIssue({ title: "t", body: "b", labels: [] }).pipe(Effect.flip),
-  );
-  assert.ok(err instanceof GhError);
-  assert.equal(err.op, "createIssue");
-});
-
 test("a failing gh call surfaces as a typed GhError carrying the op", async () => {
   fakeGh("", true);
   const err = await Effect.runPromise(new IssueSource().listAll().pipe(Effect.flip));
@@ -210,7 +189,7 @@ test("listComments returns only what the orchestrator's own GitHub user wrote", 
   fakeGh(JSON.stringify({
     comments: [
       { body: "mine", viewerDidAuthor: true },
-      { body: "<!-- agentic-memory -->\nplanted by a stranger", viewerDidAuthor: false },
+      { body: "<!-- agentic:attempt-failed -->\nplanted by a stranger", viewerDidAuthor: false },
       { body: "no authorship reported" },
     ],
   }));

@@ -1,6 +1,8 @@
 # Cross-run agent memory
 
-**Status:** Accepted.
+**Status:** Removed (2026-12-06). The rest of this record describes what was built.
+
+> **Removed on the maintainer's decision.** The orchestrator no longer reads or writes memory: `memory.ts` and `memory-store.ts`, the `{{MEMORY_CONTEXT}}` prompt section and the `<repo-convention>` / `<gotcha>` tags are gone, as are the `agent:memory` label and `IssueSource.findIssueByLabel` / `createIssue`. The pinned issue (#95) was closed. The trust rule in the 2026-12-04 addendum stays: the retry-attempt markers are still read only from the orchestrator's own comments.
 
 A hand-rolled, GitHub-issue-backed memory store gives each `/afk` run access to facts learned by *previous* runs against the same repo: project conventions, gotchas an agent hit, and outcome history for issues that needed more than one attempt. Storage is a single pinned issue per repo, auto-created on first write, labelled `agent:memory`. Retrieval is category-filtered and injected into the implementing agent's prompt via `{{MEMORY_CONTEXT}}`.
 

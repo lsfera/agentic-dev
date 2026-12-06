@@ -83,7 +83,7 @@ esac
     return guard.run(args);
   };
   const runner: Pick<SandboxRunner, "runIssue"> = {
-    runIssue: (_issue, _memory, brief) =>
+    runIssue: (_issue, brief) =>
       Effect.sync(() => {
         calls.sandbox++;
         // As sandcastle does: continue the branch for a fix-up, else cut it from base.

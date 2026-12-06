@@ -38,7 +38,7 @@ Docker socket and no App key. Code leaves a sandbox only as commits on
 3. **One Docker network.** Sandboxes sit on `agentic-sandbox-net` (ADR-0013), so concurrent
    sandboxes can reach each other over the network, and egress to the internet is open.
 4. **One model credential.** Every sandbox holds the same OAuth token.
-5. **Cross-run memory** (ADR-0022): entries one run writes to the memory issue are read by
+5. **Cross-run memory** (ADR-0022, since removed): entries one run wrote to the memory issue were read by
    later runs.
 
 We accept these because the alternative, a full clone per sandbox with commits carried back as
@@ -57,7 +57,7 @@ orchestrator, or into something published. Each path is closed separately:
 | Redirecting fetch/push (`remote.origin.url`, `pushurl`, `url.*.insteadOf`, `http.*`) | Fetch/push use a trusted URL fixed at startup with explicit refspecs, and are refused if the repo config carries rewrites or `http.*` (ADR-0031). |
 | A poisoned local ref reaching `main` | Pushes are `agent/issue-<N>` only, via explicit refspec. On GitHub, `main` then changes only through a PR; ADR-0020's preflight warns (or refuses, with `AGENTIC_REQUIRE_BRANCH_PROTECTION=1`) when the base branch has no required checks. |
 | Stolen push credentials | None in the sandbox. The orchestrator pushes with a one-hour App token limited to the repository it works on, with no `workflows` permission (ADR-0031, #149), so a leaked token can't push to other repos or change CI. The App private key reaches every repository the App is installed on: one, unless the Apps are shared between factory repositories (docs/github-token.md). |
-| Secrets published | Branch, memory entries and review text are scanned before they leave (ADR-0031, #183). |
+| Secrets published | Branch and review text are scanned before they leave (ADR-0031, #183). |
 | The reviewer reaching the host repo | It reads a read-only snapshot, not the host `.git` (ADR-0030, #172). |
 | Resource exhaustion | CPU, memory and pids caps per sandbox (#151). |
 | Supply chain of the sandbox itself | Images and Claude Code pinned by digest/version (#150). |

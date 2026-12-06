@@ -207,7 +207,6 @@ Supporting commands:
 | `ready-for-agent` | Unblocked; waiting to be claimed by the orchestrator |
 | `agent:in-progress` | A sandbox is actively implementing this issue |
 | `agent:in-review` | The AI reviewer is running on the open PR (`/afk` only) |
-| `agent:memory` | The pinned issue backing cross-run agent memory |
 | `ready-for-human` | The orchestrator has handed the issue to you: a push was blocked, a token could not be minted, or the pipeline gave up ([ADR-0034](docs/adr/0034-ci-gated-review-and-fix-up-rounds.md)) |
 
 `agent:in-progress` / `agent:in-review` mirror the orchestrator's in-flight state and are read once at startup to recover work left mid-flight by a crashed run ([ADR-0021](docs/adr/0021-durable-agent-lifecycle-labels.md)); the orchestrator creates them idempotently.
@@ -221,7 +220,6 @@ Supporting commands:
 - **Event-driven** ([ADR-0008](docs/adr/0008-event-driven-orchestration-via-smee.md)): with `SMEE_URL` set, a persistent listener reacts to `PR merged` webhooks relayed via smee.io (`WEBHOOK_SECRET` verifies their signature). The orchestrator also periodically re-derives the ready-set from live GitHub state as a backstop. Webhook signatures are advisory by default (the secret channel URL is the trust boundary); set `WEBHOOK_SIGNATURE_STRICT=1` to drop any delivery without a verified HMAC — the backstop poll recovers genuine merges that strict mode drops.
 - **CI-gated pipeline** ([ADR-0034](docs/adr/0034-ci-gated-review-and-fix-up-rounds.md), opt-in with `AGENTIC_PIPELINE=1`): review only after CI is green, with up to two fix-up runs per PR before the issue is handed to you.
 - **Concurrency**: serial by default; `AGENTIC_CONCURRENCY` (or `--concurrency <n>`) raises it.
-- **Cross-run memory** ([ADR-0022](docs/adr/0022-cross-run-agent-memory.md)): facts learned by earlier runs are stored in a pinned `agent:memory` issue and injected into implementer prompts.
 - **Per-language skills** ([ADR-0025](docs/adr/0025-per-language-skills-via-onsandboxready.md)): toolchain comes from a per-language inner image (`.sandcastle/docker/Dockerfile.dotnet`), and team conventions are injected as Claude skills by pointing `SANDCASTLE_SKILLS_DIR` at a repo-relative directory of `SKILL.md` folders — copied into each inner sandbox's `~/.claude/skills`, no image rebuild (see [`examples/dotnet-project`](examples/dotnet-project/)).
 - **Implementation** is built on Effect 4 ([ADR-0028](docs/adr/0028-effect-4-orchestrator.md)); sources are in `.sandcastle/src/`, with prompts in `.sandcastle/prompts/` and inner-image Dockerfiles in `.sandcastle/docker/` ([ADR-0027](docs/adr/0027-sandcastle-directory-layout.md)).
 

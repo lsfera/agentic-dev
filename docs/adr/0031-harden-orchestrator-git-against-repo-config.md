@@ -76,8 +76,8 @@ token and private-key shapes):
   kinds found, never the values. It moves from `agent:in-progress` to `ready-for-human` and
   is not retried. The local branch is kept for inspection. A scan error fails the attempt
   without pushing.
-- **Memory entries** containing secrets are dropped before they're posted to the memory
-  issue.
+- **Memory entries** (feature since removed, ADR-0022) containing secrets were dropped before they were
+  posted to the memory issue.
 - **Review output** containing secrets is withheld: it becomes `changes-requested` with a
   summary naming only the kinds.
 

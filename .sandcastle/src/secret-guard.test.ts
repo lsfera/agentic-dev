@@ -7,7 +7,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   SECRET_BLOCKED_MARKER,
-  filterMemoryEntries,
   isPermanentPushError,
   knownSecretsFromEnv,
   pushUnlessSecrets,
@@ -36,20 +35,6 @@ test("secretBlockedComment names kinds only, never values, and carries the marke
   assert.match(body, /agent\/issue-7/);
   assert.ok(body.includes(SECRET_BLOCKED_MARKER));
   assert.ok(!body.includes(TOKEN) && !body.includes(GH));
-});
-
-test("filterMemoryEntries drops entries that contain secrets", () => {
-  const known = [{ name: "GH_TOKEN", value: GH }];
-  const kept = filterMemoryEntries(
-    [
-      { category: "gotcha", body: "Use node 26." },
-      { category: "gotcha", body: `token is ${GH}` },
-      { category: "repo-convention", body: "keys look like sk-ant-oat01-" + "a".repeat(20) },
-    ],
-    known,
-  );
-  assert.deepEqual(kept.kept.map((e) => e.body), ["Use node 26."]);
-  assert.equal(kept.dropped, 2);
 });
 
 test("sanitizeReviewOutput withholds a review that contains secrets and forces changes-requested", () => {
