@@ -38,6 +38,7 @@ import type { KnownSecret } from "./secret-scan.ts";
 import {
   prepareReviewSnapshot, removeReviewSnapshot, resolveOauthToken, type ReviewSnapshot,
 } from "./review-snapshot.ts";
+import { classifyQuota } from "./quota.ts";
 
 const _dir = dirname(fileURLToPath(import.meta.url));
 
@@ -330,6 +331,15 @@ export function buildReviewerPassTwoConfig(input: ReviewInput): ReviewerPassTwoC
   };
 }
 
+/** Quota deferral returned by review() when Claude hit a usage limit. */
+export interface ReviewerQuotaDeferred {
+  readonly quotaLimited: true;
+  readonly resetAt: Date | null;
+}
+
+/** Internal failure signal — either a plain null (generic failure) or a quota deferral. */
+type ReviewerInternalError = null | { readonly type: 'quota'; readonly resetAt: Date | null };
+
 export class ReviewerAdapter {
   private readonly opts: ReviewerOptions;
 
@@ -339,11 +349,11 @@ export class ReviewerAdapter {
 
   /**
    * Run the reviewer on the given PR branch and return the validated structured
-   * output, or null when extraction/validation fails (caller maps to
-   * "changes-requested" via reviewVerdict()). Never fails: every failure is
-   * logged and mapped to null (fail-safe).
+   * output, null on extraction/validation failure, or a QuotaDeferred object
+   * when Claude hit a usage limit. Never fails: every failure is mapped to a
+   * typed result (fail-safe). Internal use — public callers use review() or runReview().
    */
-  review(input: ReviewInput): Effect.Effect<ReviewOutput | null> {
+  private _reviewFull(input: ReviewInput): Effect.Effect<ReviewOutput | null | ReviewerQuotaDeferred> {
     const model = this.opts.model ?? "claude-sonnet-4-6";
     const passOneConfig = buildReviewerPassOneConfig(this.opts, input);
     const passTwoConfig = buildReviewerPassTwoConfig(input);
@@ -402,11 +412,17 @@ export class ReviewerAdapter {
         });
 
       return passOne.pipe(
-        Effect.catch((err) =>
-          Effect.sync(() => console.warn(`[reviewer] pass-1 (produce) failed for #${input.issueNumber}:`, err.cause ?? err)).pipe(
-            Effect.andThen(Effect.fail(null)),
-          ),
-        ),
+        Effect.catch((err) => {
+          const rawErr = err instanceof Error ? err : (err as { cause?: unknown })?.cause;
+          const errText = rawErr instanceof Error ? rawErr.message : String(rawErr ?? err);
+          const qr = classifyQuota(errText, new Date());
+          if (qr.limited) {
+            console.warn(`[reviewer] pass-1 (produce) quota-limited for #${input.issueNumber}: deferred`);
+            return Effect.fail({ type: 'quota' as const, resetAt: qr.resetAt } as ReviewerInternalError);
+          }
+          console.warn(`[reviewer] pass-1 (produce) failed for #${input.issueNumber}:`, err instanceof Error ? err : (err as { cause?: unknown })?.cause ?? err);
+          return Effect.fail(null as ReviewerInternalError);
+        }),
         Effect.flatMap((reviewResult) =>
           passTwo(reviewResult).pipe(
             Effect.catch((err) =>
@@ -432,25 +448,47 @@ export class ReviewerAdapter {
       );
 
     return withReviewSandbox(this.opts, input, reviewIn).pipe(
-      Effect.catch((err) =>
-        Effect.sync(() => {
-          if (err !== null) console.warn(`[reviewer] could not prepare the review snapshot for #${input.issueNumber}:`, (err as { cause?: unknown })?.cause ?? err);
-        }).pipe(Effect.andThen(Effect.succeed(null))),
-      ),
+      Effect.catch((err: unknown) => {
+        // A quota signal from pass-1 propagates here as the internal error type.
+        if (err && typeof err === 'object' && 'type' in err && (err as { type: string }).type === 'quota') {
+          const q = err as { type: 'quota'; resetAt: Date | null };
+          const result: ReviewOutput | null | ReviewerQuotaDeferred = { quotaLimited: true as const, resetAt: q.resetAt };
+          return Effect.succeed(result);
+        }
+        if (err !== null) console.warn(`[reviewer] could not prepare the review snapshot for #${input.issueNumber}:`, (err as { cause?: unknown })?.cause ?? err);
+        const result: ReviewOutput | null | ReviewerQuotaDeferred = null;
+        return Effect.succeed(result);
+      }),
+    );
+  }
+
+  /**
+   * Run the reviewer on the given PR branch and return the validated structured
+   * output, or null when extraction/validation fails (caller maps to
+   * "changes-requested" via reviewVerdict()). Never fails: every failure is
+   * logged and mapped to null (fail-safe).
+   */
+  review(input: ReviewInput): Effect.Effect<ReviewOutput | null> {
+    return this._reviewFull(input).pipe(
+      Effect.map((raw) => (raw && 'quotaLimited' in raw ? null : raw)),
     );
   }
 
   /**
    * Run a full review pass: run the agent, validate output, filter comments to
    * diff-only lines, and return the verdict. On any failure, returns
-   * "changes-requested" (fail-safe).
+   * "changes-requested" (fail-safe). When quota-limited, returns a deferred
+   * result so the caller can skip posting and preserve the handled marker.
    */
   runReview(
     input: ReviewInput,
     diff: string,
-  ): Effect.Effect<{ verdict: ReviewVerdict; output: ReviewOutput | null }> {
-    return this.review(input).pipe(
+  ): Effect.Effect<{ verdict: ReviewVerdict; output: ReviewOutput | null; deferred?: true; resetAt?: Date | null }> {
+    return this._reviewFull(input).pipe(
       Effect.map((raw) => {
+        if (raw && 'quotaLimited' in raw) {
+          return { verdict: reviewVerdict(null), output: null, deferred: true as const, resetAt: raw.resetAt };
+        }
         const verdict = reviewVerdict(raw);
         if (raw && raw.comments.length > 0) {
           const diffLines = parseDiffLines(diff);

@@ -1,0 +1,111 @@
+/**
+ * Unit tests for the quota classifier (quota.ts).
+ * No I/O, no network — pure function + injected `now`.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { classifyQuota, DEFAULT_QUOTA_DEFER_MS } from "./quota.ts";
+
+// Reference "now": 2026-12-06T14:00:00Z (Sunday afternoon UTC, December = UTC+1 for Rome)
+const NOW = new Date("2026-12-06T14:00:00.000Z");
+
+test("classifyQuota: false for a regular error", () => {
+  assert.deepEqual(classifyQuota("claude-code exited with code 1: some error", NOW), { limited: false });
+});
+
+test("classifyQuota: false for a network-disconnect error (isTransientAgentError fixture)", () => {
+  assert.deepEqual(classifyQuota("API Error: Server disconnected", NOW), { limited: false });
+});
+
+// Fixture from sandbox-runner.test.ts — classifyQuota must return limited:true for this.
+test("classifyQuota: true for the real session-limit message from the issue", () => {
+  const result = classifyQuota("You've hit your session limit · resets 12:20pm (UTC)", NOW);
+  assert.equal(result.limited, true);
+});
+
+test("classifyQuota: session-limit — reset today is in the future (UTC)", () => {
+  // NOW is 14:00 UTC; reset is 16:00 UTC (future today)
+  const result = classifyQuota("You've hit your session limit · resets 4:00pm (UTC)", NOW);
+  assert.equal(result.limited, true);
+  assert.ok(result.resetAt instanceof Date, "resetAt should be a Date");
+  assert.equal(result.resetAt!.toISOString(), "2026-12-06T16:00:00.000Z");
+});
+
+test("classifyQuota: session-limit — reset today is in the past → next occurrence is tomorrow (UTC)", () => {
+  // NOW is 14:00 UTC; reset is 12:20 UTC (already past today) → tomorrow
+  const result = classifyQuota("You've hit your session limit · resets 12:20pm (UTC)", NOW);
+  assert.equal(result.limited, true);
+  assert.equal(result.resetAt!.toISOString(), "2026-12-07T12:20:00.000Z");
+});
+
+test("classifyQuota: weekly limit is classified as limited", () => {
+  const result = classifyQuota("You've hit your weekly limit · resets 9:00am (UTC)", NOW);
+  assert.equal(result.limited, true);
+  assert.ok(result.resetAt instanceof Date);
+});
+
+test("classifyQuota: Europe/Rome timezone resolved correctly (CET = UTC+1 in December)", () => {
+  // Europe/Rome is UTC+1 in December.
+  // "resets 3:00pm (Europe/Rome)" = 15:00 CET = 14:00 UTC.
+  // NOW is 14:00 UTC — that's exactly the boundary; candidate > NOW is false,
+  // so the next occurrence is tomorrow: 2026-12-07T14:00:00Z.
+  const result = classifyQuota("You've hit your session limit · resets 3:00pm (Europe/Rome)", NOW);
+  assert.equal(result.limited, true);
+  assert.ok(result.resetAt instanceof Date, "resetAt must be a Date");
+  // 15:00 CET tomorrow = 14:00 UTC 2026-12-07
+  assert.equal(result.resetAt!.toISOString(), "2026-12-07T14:00:00.000Z");
+});
+
+test("classifyQuota: Europe/Rome timezone — reset is later today", () => {
+  // "resets 4:00pm (Europe/Rome)" = 16:00 CET = 15:00 UTC; NOW is 14:00 UTC → still future
+  const result = classifyQuota("You've hit your session limit · resets 4:00pm (Europe/Rome)", NOW);
+  assert.equal(result.limited, true);
+  assert.equal(result.resetAt!.toISOString(), "2026-12-06T15:00:00.000Z");
+});
+
+test("classifyQuota: limited=true with resetAt=null when timezone is unknown", () => {
+  const result = classifyQuota("You've hit your session limit · resets 12:20pm (NotAZone/Fake)", NOW);
+  assert.equal(result.limited, true);
+  assert.equal(result.resetAt, null);
+});
+
+test("classifyQuota: limited=true with resetAt=null when no reset time in message", () => {
+  const result = classifyQuota("You've hit your session limit", NOW);
+  assert.equal(result.limited, true);
+  assert.equal(result.resetAt, null);
+});
+
+test("DEFAULT_QUOTA_DEFER_MS is 30 minutes", () => {
+  assert.equal(DEFAULT_QUOTA_DEFER_MS, 30 * 60_000);
+});
+
+test("classifyQuota: case-insensitive match on 'Session Limit'", () => {
+  assert.equal(classifyQuota("You've hit your Session Limit · resets 1:00pm (UTC)", NOW).limited, true);
+});
+
+test("classifyQuota: 12am is midnight (00:00 UTC), past today → tomorrow", () => {
+  // NOW is 14:00 UTC; 12am UTC = 00:00 UTC is past today → tomorrow
+  const result = classifyQuota("You've hit your session limit · resets 12:00am (UTC)", NOW);
+  assert.equal(result.limited, true);
+  assert.equal(result.resetAt!.toISOString(), "2026-12-07T00:00:00.000Z");
+});
+
+test("classifyQuota: 12pm is noon (12:00 UTC), past today → tomorrow", () => {
+  // NOW is 14:00 UTC; 12pm UTC = 12:00 UTC is past today → tomorrow
+  const result = classifyQuota("You've hit your session limit · resets 12:00pm (UTC)", NOW);
+  assert.equal(result.limited, true);
+  assert.equal(result.resetAt!.toISOString(), "2026-12-07T12:00:00.000Z");
+});
+
+test("classifyQuota: false for empty string", () => {
+  assert.deepEqual(classifyQuota("", NOW), { limited: false });
+});
+
+test("classifyQuota: AFk-run sample from the issue (14:06 UTC, limit resets 16:00 UTC)", () => {
+  // Real sample: /afk ended at 14:06 UTC, limit resets at 16:00 UTC.
+  // NOW set to 14:06 UTC; reset at 4:00pm (UTC) = 16:00 UTC (future today).
+  const nowAfk = new Date("2026-12-06T14:06:00.000Z");
+  const result = classifyQuota("You've hit your session limit · resets 4:00pm (UTC)", nowAfk);
+  assert.equal(result.limited, true);
+  assert.equal(result.resetAt!.toISOString(), "2026-12-06T16:00:00.000Z");
+});

@@ -57,6 +57,7 @@ import { ReviewerAdapter } from "./reviewer-adapter.ts";
 import { Effect, Fiber } from "effect";
 import { GhError, ShellError, SandboxError } from "./errors.ts";
 import { withRetry, retryEffect } from "./retry.ts";
+import { classifyQuota, DEFAULT_QUOTA_DEFER_MS } from "./quota.ts";
 export { withRetry };
 
 export { SANDBOX_LABEL };
@@ -315,6 +316,11 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   // (created a revert PR + pause issue this run) so we don't fire again on the
   // same commit across ticks.
   const seenCircuitBreakerShas = new Set<string>();
+  // Quota deferral: set when a sandbox run or reviewer encounters a Claude
+  // usage-limit error. While Date.now() < quotaUntil, no new sandboxes are
+  // started (the reducer receives paused:true) and no reviews are run.
+  // After a restart the first limited call sets it again, so nothing is lost.
+  let quotaUntil: Date | null = null;
   // Runtime paused flag: read from GitHub at each tick, stored here so the
   // pipeline's merge-policy getter can read it without an extra gh call.
   let paused = false;
@@ -363,6 +369,8 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
 
   // Run the read-only AI review for #n's PR. Fail-safe: any reviewer or gh
   // failure → changes-requested, so a crash can never auto-merge.
+  // Returns deferred:true when Claude hit a usage limit; callers must not post
+  // anything, hand over, or write the handled marker — the next tick reviews again.
   const reviewPr = (n: number, logPrefix: string) =>
     Effect.gen(function* () {
       const ghIssue = yield* issues.get(n);
@@ -377,6 +385,12 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
         },
         diff,
       );
+      if (review.deferred) {
+        const deferUntil = review.resetAt ?? new Date(Date.now() + DEFAULT_QUOTA_DEFER_MS);
+        if (!quotaUntil || deferUntil > quotaUntil) quotaUntil = deferUntil;
+        console.log(`${logPrefix} review quota-limited — deferring (until ${quotaUntil!.toISOString()})`);
+        return { verdict: reviewVerdict(null), output: null as ReviewOutput | null, conclusive: false, deferred: true as const };
+      }
       // The review text is posted to the PR: withhold it if it carries secrets (#183).
       const output = sanitizeReviewOutput(review.output, knownSecrets);
       if (output === review.output) return { ...review, conclusive: output !== null };
@@ -386,7 +400,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       Effect.catch((err) =>
         Effect.sync(() => {
           console.warn(`${logPrefix} reviewer failed — defaulting to changes-requested:`, causeOf(err));
-          return { verdict: reviewVerdict(null), output: null as ReviewOutput | null, conclusive: false };
+          return { verdict: reviewVerdict(null), output: null as ReviewOutput | null, conclusive: false, deferred: false as const };
         }),
       ),
     );
@@ -550,7 +564,11 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
         const prefix = `[${mode}] boot reconcile: #${n}`;
         console.log(`${prefix} agent:in-review + open PR — re-running AI review`);
         const rereview = Effect.gen(function* () {
-          const { verdict, output } = yield* reviewPr(n, prefix);
+          const { verdict, output, deferred } = yield* reviewPr(n, prefix);
+          if (deferred) {
+            console.log(`${prefix} review quota-limited — deferring`);
+            return;
+          }
           console.log(`${prefix} review verdict: ${verdict}`);
           const reconcileState: State = { issues: bootIssues, prs: bootOpenPrs, inFlight, policy };
           const followUps = reduce(reconcileState, { type: "ReviewFinished", issue: n, pr, verdict });
@@ -603,6 +621,9 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     snapshot: { ready: import("./reduce.ts").Issue[]; allPrs: Pr[] },
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
+      // Quota deferral: set when the sandbox throws a Claude usage-limit error.
+      let sandboxQuotaResult: { resetAt: Date | null } | null = null;
+
       // Evaluate the RAG gate just before this sandbox starts (fails open).
       const ragActive = yield* Effect.promise(evalRagGate);
       const issueRunner = new SandboxRunner({ ...runnerOptions, ragActive });
@@ -623,7 +644,11 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
         ),
         Effect.catch((err) =>
           Effect.sync(() => {
-            console.error(`[${mode}] #${n} failed:`, causeOf(err));
+            const rawErr = causeOf(err);
+            const errText = rawErr instanceof Error ? rawErr.message : String(rawErr ?? err);
+            const qr = classifyQuota(errText, new Date());
+            if (qr.limited) sandboxQuotaResult = { resetAt: qr.resetAt };
+            console.error(`[${mode}] #${n} failed:`, rawErr);
             return { openedPr: null, failed: true, blocked: false } as const;
           }),
         ),
@@ -662,6 +687,19 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       }
 
       if (sandboxFailed) {
+        // Quota-limited sandbox: re-queue without an attempt marker so it
+        // doesn't count against maxRetries. The quota deferral prevents the
+        // next tick from claiming it immediately.
+        if (sandboxQuotaResult !== null) {
+          const sq = sandboxQuotaResult as { resetAt: Date | null };
+          const deferUntil = sq.resetAt ?? new Date(Date.now() + DEFAULT_QUOTA_DEFER_MS);
+          if (!quotaUntil || deferUntil > quotaUntil) quotaUntil = deferUntil;
+          console.log(`[${mode}] #${n} quota-limited — re-queuing without attempt marker (defer until ${quotaUntil!.toISOString()})`);
+          yield* issues.removeLabel(n, IN_PROGRESS_LABEL).pipe(orLog(`[${mode}] #${n} could not remove ${IN_PROGRESS_LABEL}:`));
+          yield* addLabel(n, READY_LABEL).pipe(orLog(`[${mode}] #${n} could not re-queue:`));
+          return;
+        }
+
         // Seed from the issue's own marker comments on first sight this run, so a
         // restart cannot reset the retry budget (cross-run persistence).
         if (!(n in failedAttempts)) {
@@ -734,7 +772,11 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
           }
           if (action.type === "StartReview") {
             console.log(`${prefix} → running AI review`);
-            const { verdict, output } = yield* reviewPr(n, prefix);
+            const { verdict, output, deferred: reviewDeferred } = yield* reviewPr(n, prefix);
+            if (reviewDeferred) {
+              console.log(`${prefix} review quota-limited — deferring (agent:in-review label retained for restart recovery)`);
+              continue;
+            }
             console.log(`${prefix} review verdict: ${verdict}`);
             const reviewActions = reduce(finishState, {
               type: "ReviewFinished",
@@ -910,8 +952,16 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     }
     const { allPrs, ready } = poll;
 
+    // Quota deferral: treat an active quota as a temporary pause so the
+    // reducer keeps the loop alive but starts no new sandboxes or reviews.
+    const isQuotaActive = quotaUntil !== null && Date.now() < (quotaUntil as Date).getTime();
+    if (isQuotaActive) {
+      console.log(`[${mode}] quota in effect until ${quotaUntil!.toISOString()} — waiting`);
+    }
+
     // Open factory PRs come first: finish what is started before starting more.
-    if (pipelineOn) {
+    // Skip when quota is active to avoid kicking off reviews that will fail.
+    if (pipelineOn && !isQuotaActive) {
       for (const open of allPrs.filter((pr) => !pr.merged)) {
         if (inFlight.length >= policy.concurrency) break;
         const n = open.issue;
@@ -931,7 +981,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       prs: allPrs,
       inFlight,
       policy,
-      paused,
+      paused: paused || isQuotaActive,
     };
 
     const actions = reduce(state, { type: "Tick" });
