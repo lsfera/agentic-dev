@@ -59,4 +59,5 @@ Records that were fully absorbed by a successor are removed (history is in git):
 | [0034](0034-ci-gated-review-and-fix-up-rounds.md) | CI-gated review and bounded fix-up rounds | Accepted, opt-in. Changes ADR-0020 when on. |
 | [0035](0035-per-repo-rag-sidecar.md) | Per-repo RAG sidecar | Accepted, opt-in (`--profile rag`, `AGENTIC_RAG=1`). Requires Ollama with `bge-m3` pulled on the host. |
 | [0036](0036-merge-policy-gates-auto-merge.md) | A merge policy gates auto-merge in the pipeline | Accepted, with the pipeline (`AGENTIC_PIPELINE=1`). Extends ADR-0034. |
+| [0037](0037-circuit-breaker-revert-and-pause.md) | Circuit breaker: revert and pause when main goes red after a factory merge | Accepted, with the pipeline gate. Extends ADR-0036. |
 

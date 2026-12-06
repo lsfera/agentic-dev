@@ -343,12 +343,15 @@ export class IssueSource {
    * fired). Closing that issue on GitHub unpauses the factory.
    */
   isPaused(): Effect.Effect<boolean, GhError> {
-    return this.ghJson<{ number: number }[]>("isPaused", [
+    return this.ghJson<{ number: number; labels?: { name: string }[] }[]>("isPaused", [
       "issue", "list",
       "--state", "open",
       "--label", PAUSED_LABEL,
-      "--json", "number",
-    ]).pipe(Effect.map((issues) => issues.length > 0));
+      "--json", "number,labels",
+    ]).pipe(
+      // Trust the label on each issue, not just the filter: a pause must be deliberate.
+      Effect.map((issues) => issues.some((i) => i.labels?.some((l) => l.name === PAUSED_LABEL))),
+    );
   }
 
   /**
@@ -357,17 +360,25 @@ export class IssueSource {
    * Returns the new issue number.
    */
   createPauseIssue(factorySha: string, issueId: number): Effect.Effect<number, GhError> {
-    return this.ghJson<{ number: number }>("createPauseIssue", [
+    // `gh issue create` has no --json: it prints the new issue's URL.
+    return this.gh("createPauseIssue", [
       "issue", "create",
       "--title", `Factory paused: main CI failed after agent/issue-${issueId} (${factorySha.slice(0, 7)})`,
       "--body",
         `The circuit breaker fired: main CI went red after the factory merged the PR for #${issueId} ` +
         `(commit \`${factorySha.slice(0, 7)}\`).\n\n` +
-        `A revert PR has been opened on branch \`agent/revert-${factorySha.slice(0, 7)}\`. ` +
+        `The circuit breaker tries to open a revert PR on branch \`agent/revert-${factorySha.slice(0, 7)}\`. ` +
+        `If none appears (a conflicting revert, or a rejected push), revert the commit by hand. ` +
         `Once main is green again, **close this issue** to unpause the factory.`,
       "--label", PAUSED_LABEL,
-      "--json", "number",
-    ]).pipe(Effect.map((r) => r.number));
+    ]).pipe(
+      Effect.flatMap(({ stdout }) => {
+        const n = stdout.trim().match(/\/issues\/(\d+)\s*$/)?.[1];
+        return n
+          ? Effect.succeed(Number(n))
+          : Effect.fail(new GhError({ op: "createPauseIssue", cause: new Error(`no issue URL in: ${stdout.trim()}`) }));
+      }),
+    );
   }
 
   /**

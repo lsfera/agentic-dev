@@ -50,7 +50,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { reduce, READY_LABEL, IN_PROGRESS_LABEL, IN_REVIEW_LABEL, reviewVerdict, reconcileFromLabels, type State, type Pr, type Policy, type Mode, type ReviewOutput } from "./reduce.ts";
-import { applyCircuitBreaker, revertBranchName } from "./circuit-breaker.ts";
+import { applyCircuitBreaker, revertAndPush, revertBranchName } from "./circuit-breaker.ts";
 import { IssueSource } from "./issue-source.ts";
 import { SandboxRunner, SANDBOX_LABEL, deriveProject } from "./sandbox-runner.ts";
 import { ReviewerAdapter } from "./reviewer-adapter.ts";
@@ -782,45 +782,15 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
         Effect.ignore,
       );
 
-      // Create the revert branch from origin/<base>.
-      yield* Effect.tryPromise(() =>
-        gitGuard.run(["checkout", "-B", branch, `origin/${base}`]),
-      );
-
-      // Apply the revert.  If there are conflicts, bail out and leave for human.
-      const revertOk = yield* Effect.tryPromise(() =>
-        gitGuard.run(["revert", "--no-commit", sha]),
-      ).pipe(
-        Effect.as(true),
-        Effect.catch((e) =>
-          Effect.sync(() => {
-            console.warn(`${prefix} git revert conflicted — leaving revert for a human:`, causeOf(e));
-            return false;
-          }),
-        ),
-      );
-      if (!revertOk) return;
-
-      yield* Effect.tryPromise(() =>
-        gitGuard.run([
-          "commit", "--no-verify",
-          "-m", `Revert factory commit ${sha.slice(0, 7)} (issue #${issueId})\n\nThis reverts the squash-merge of agent/issue-${issueId}.`,
-        ]),
-      );
-
-      // Push the revert branch.
-      const pushed = yield* Effect.tryPromise(() =>
-        gitGuard.run(["push", "--force-with-lease", "origin", branch]),
-      ).pipe(
-        Effect.as(true),
-        Effect.catch((e) =>
-          Effect.sync(() => {
-            console.error(`${prefix} push failed:`, causeOf(e));
-            return false;
-          }),
-        ),
-      );
-      if (!pushed) return;
+      const outcome = yield* revertAndPush(gitGuard.run, base, sha, issueId);
+      if (outcome === "conflict") {
+        console.warn(`${prefix} git revert conflicted: not a pure inverse, leaving the revert for a human`);
+        return;
+      }
+      if (outcome === "push-failed") {
+        console.error(`${prefix} pushing ${branch} failed (a workflow change needs a person): revert by hand`);
+        return;
+      }
 
       // Open the PR (or find an existing one).
       const prUrl = yield* issues.openPr({
@@ -843,11 +813,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       if (!prUrl) return;
       console.log(`${prefix} revert PR opened: ${prUrl}`);
 
-      // Enable auto-merge: the diff is the pure inverse of the original commit
-      // (git revert succeeded without conflicts).
-      yield* Effect.tryPromise(() =>
-        gitGuard.run(["checkout", base]),
-      ).pipe(Effect.ignore);
+      // Enable auto-merge: the revert applied cleanly, so the diff is the inverse of the commit.
       yield* gh("autoMergeRevert", issues.enableAutoMergeByBranch(branch)).pipe(
         Effect.catch((e) =>
           Effect.sync(() => console.warn(`${prefix} could not enable auto-merge on revert PR:`, causeOf(e))),
@@ -894,8 +860,9 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
 
       // Circuit breaker (ADR-0037): read durable pause state from GitHub and
       // check whether the latest main commit came from a factory merge.
-      // Best-effort: a failed read does not block the loop.
-      paused = yield* gh("isPaused", issues.isPaused()).pipe(
+      // Best-effort and deliberately not retried with backoff: a read that keeps
+      // failing would otherwise stall every tick for the whole backoff. The next tick tries again.
+      paused = yield* issues.isPaused().pipe(
         Effect.catch((err) => Effect.sync(() => {
           console.warn(`[${mode}] could not read paused state:`, causeOf(err));
           return paused; // keep last known value
@@ -903,7 +870,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       );
 
       if (mode === "afk" && !paused) {
-        yield* gh("getMainBranchStatus", issues.getMainBranchStatus(base)).pipe(
+        yield* issues.getMainBranchStatus(base).pipe(
           Effect.flatMap((status) => {
             const cbActions = applyCircuitBreaker(status, paused);
             if (cbActions.length === 0) return Effect.void;

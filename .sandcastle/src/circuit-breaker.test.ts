@@ -73,3 +73,47 @@ test("revertBranchName produces agent/revert-<sha7>", () => {
   assert.equal(revertBranchName("abc1234def567"), "agent/revert-abc1234");
   assert.equal(revertBranchName("deadbeef"), "agent/revert-deadbee");
 });
+
+// --- revertAndPush: the clone must end on the base branch, whatever happens ---
+import { Effect } from "effect";
+import { revertAndPush } from "./circuit-breaker.ts";
+
+/** A git double that records every call and fails the ones whose first words match `failing`. */
+function fakeGit(failing: string[] = []) {
+  const calls: string[] = [];
+  const git = async (args: string[]) => {
+    const line = args.join(" ");
+    calls.push(line);
+    if (failing.some((f) => line.startsWith(f))) throw new Error(`git ${line} failed`);
+    return "";
+  };
+  return { git, calls };
+}
+
+test("revertAndPush: a clean revert is committed and pushed, then the clone returns to base", async () => {
+  const g = fakeGit();
+  assert.equal(await Effect.runPromise(revertAndPush(g.git, "main", "abc1234def", 7)), "pushed");
+  assert.deepEqual(g.calls.slice(0, 4).map((c) => c.split(" ").slice(0, 2).join(" ")), [
+    "checkout -B", "revert --no-commit", "commit --no-verify", "push --force-with-lease",
+  ]);
+  assert.equal(g.calls.at(-1), "checkout -f main");
+});
+
+test("revertAndPush: a conflicting revert is reported, never committed, and cleaned up", async () => {
+  const g = fakeGit(["revert --no-commit"]);
+  assert.equal(await Effect.runPromise(revertAndPush(g.git, "main", "abc1234def", 7)), "conflict");
+  assert.ok(!g.calls.some((c) => c.startsWith("commit") || c.startsWith("push")));
+  assert.deepEqual(g.calls.slice(-2), ["revert --abort", "checkout -f main"]);
+});
+
+test("revertAndPush: a rejected push is reported and the clone still returns to base", async () => {
+  const g = fakeGit(["push"]);
+  assert.equal(await Effect.runPromise(revertAndPush(g.git, "main", "abc1234def", 7)), "push-failed");
+  assert.equal(g.calls.at(-1), "checkout -f main");
+});
+
+test("revertAndPush: a failing checkout surfaces as an error and still tries to return to base", async () => {
+  const g = fakeGit(["checkout -B"]);
+  await assert.rejects(Effect.runPromise(revertAndPush(g.git, "main", "abc1234def", 7)));
+  assert.equal(g.calls.at(-1), "checkout -f main");
+});

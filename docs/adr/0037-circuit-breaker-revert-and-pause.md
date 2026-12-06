@@ -29,11 +29,15 @@ The orchestrator executes those actions:
 
 **OpenRevertPr** — creates branch `agent/revert-<sha7>` from `origin/<base>`, runs
 `git revert --no-commit <sha>`, commits, pushes, opens a PR, and enables auto-merge
-**only when the git revert succeeded without conflicts** (i.e. the diff is the exact
-inverse of the merged commit).  A conflicting revert is left for a human.
+**only when the git revert applied cleanly** (so the diff inverts the merged commit).
+A conflicting revert is left for a human, as is a revert whose push is rejected (the author App
+cannot push workflow changes). Either way the clone is returned to the base branch with no
+revert in progress (`revertAndPush`).
 
 **SetPaused** — creates a GitHub issue labelled `agent:paused` with the commit SHA and
-issuing PR number.  This is the durable pause record that survives restarts.
+the factory issue.  This is the durable pause record that survives restarts. The label is
+created at startup with the other lifecycle labels. The issue is created even when no revert
+PR could be opened, and says to revert by hand.
 
 ## Consequences — in-force rules
 
@@ -58,3 +62,12 @@ issuing PR number.  This is the durable pause record that survives restarts.
 - The revert PR is not tracked in `allPrs` / the reducer's `Pr` type; GitHub handles
   the auto-merge once CI passes.
 - `hitl` mode does not trigger the circuit breaker (a human reviews every PR anyway).
+
+## Failure behaviour
+
+- Both per-tick reads (`isPaused`, `getMainBranchStatus`) are best-effort and not retried with
+  backoff: a read that keeps failing would stall every tick. A failed pause read keeps the last
+  known value (the first read defaults to not paused), a failed main-status read skips the check.
+- The main-status read needs the token to read check runs and PR lookups for commits, as the
+  pipeline already does (`docs/github-token.md`).
+- `isPaused` trusts the `agent:paused` label on each returned issue, not only the list filter.
