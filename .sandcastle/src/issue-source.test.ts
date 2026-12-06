@@ -224,3 +224,38 @@ test("a merged fork PR does not resolve a closed native blocker", async () => {
   });
   assert.deepEqual(await run(new IssueSource().listReady()), [{ id: 7, labels: [], blockedBy: [] }]);
 });
+
+const mergedToday = JSON.stringify([
+  { headRefName: "agent/issue-3", isCrossRepository: false },
+  { headRefName: "agent/issue-4", isCrossRepository: true },
+  { headRefName: "renovate/x", isCrossRepository: false },
+]);
+
+test("prMergeFacts: sizes, paths, labels, freshness and today's factory merges", async () => {
+  fakeGhRouted({
+    "pr view agent/issue-9": '{"additions":30,"deletions":12,"files":[{"path":"a.ts"},{"path":"b/c.md"}],"labels":[{"name":"risk:high"}]}',
+    "compare/main...abc": "0",
+    "pr list --state merged": mergedToday,
+  });
+  assert.deepEqual(await run(new IssueSource("o/r").prMergeFacts(9, "abc", "main")), {
+    branchUpToDate: true,
+    changedLines: 42,
+    changedFiles: ["a.ts", "b/c.md"],
+    labels: ["risk:high"],
+    autoMergesToday: 1,
+  });
+});
+
+test("prMergeFacts: a branch behind its base is not up to date", async () => {
+  fakeGhRouted({
+    "pr view agent/issue-9": '{"additions":1,"deletions":0,"files":[{"path":"a.ts"}],"labels":[]}',
+    "compare/main...abc": "3",
+    "pr list --state merged": "[]",
+  });
+  assert.equal((await run(new IssueSource("o/r").prMergeFacts(9, "abc", "main"))).branchUpToDate, false);
+});
+
+test("prMergeFacts: a failing gh call is a GhError, never a guess", async () => {
+  fakeGhRouted({ "pr view agent/issue-9": null });
+  await assert.rejects(run(new IssueSource("o/r").prMergeFacts(9, "abc", "main")));
+});

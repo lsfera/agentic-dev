@@ -29,6 +29,7 @@
  *                             ADR-0008); the reconcile poll recovers genuine merges that are dropped.
  *   AGENTIC_CONCURRENCY   max parallel sandboxes (default: 1, serial)
  *   AGENTIC_PIPELINE      =1 (afk only): review after green CI, with fix-up rounds (ADR-0034)
+ *   AGENTIC_DAILY_MERGE_CAP  auto-merges per day under the pipeline (default 5; 0 = a human merges everything)
  *   AGENTIC_FIXUP_TIER    agent tier for fix-ups: local (default) or claude
  *   AGENTIC_RAG           =1 enables the RAG sidecar for implementation and fix-up sandboxes and
  *                             reindexes it after a merge (off by default; gate checked before
@@ -68,14 +69,14 @@ import {
 import { mergedAgentIssue, startSmeeListener } from "./webhook.ts";
 import { createPipeline, describeFailures, pipelineComment, HUMAN_LABEL, PIPELINE_MARKER, type FixupResult } from "./pipeline.ts";
 import { countPriorFailures, attemptFailedComment, exhaustedComment } from "./attempts.ts";
-import { checkBranchProtection, checkHeadroom, protectionAction } from "./preflight.ts";
+import { checkBranchProtection, checkHeadroom, checkReviewRequirements, protectionAction } from "./preflight.ts";
 import { sweepReviewSnapshots } from "./review-snapshot.ts";
 import { parseSandboxLimits } from "./sandbox-limits.ts";
 import { createGitGuard, readOriginUrl, resolveTrustedRemoteUrl, type GitGuard } from "./git-guard.ts";
 import { TokenMintError, createInstallationTokenProvider, gitAuthEnv, parseAppConfig, repoFromUrl, toHttpsUrl, tokenFailedComment } from "./github-app.ts";
 import { knownSecretsFromEnv, pushUnlessSecrets, sanitizeReviewOutput } from "./secret-guard.ts";
 import type { KnownSecret } from "./secret-scan.ts";
-import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency } from "./env.ts";
+import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency, parseDailyCap } from "./env.ts";
 import { checkRagGate, reindexRag, deriveRagHost } from "./rag-gate.ts";
 
 // Public, test-facing surface — implementations moved to env.ts / infra.ts / webhook.ts.
@@ -207,6 +208,9 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     if (action === "refuse") {
       console.error("[afk] refusing to start (AGENTIC_REQUIRE_BRANCH_PROTECTION=1).");
       process.exit(1);
+    }
+    for (const note of yield* checkReviewRequirements(sh as ShellExec, base, repo)) {
+      console.warn(`[afk] WARNING: ${note}`);
     }
   }
 
@@ -436,6 +440,8 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       refreshBaseEffect(base, gitGuard.run).pipe(Effect.andThen(syncAgentBranchEffect(n, gitGuard.run))),
     review: (n) => reviewPr(n, `[pipeline] #${n}`),
     postReview: (n, output) => issues.postPrReview(n, output),
+    mergeFacts: (n, sha) => issues.prMergeFacts(n, sha, base),
+    dailyCap: parseDailyCap(process.env.AGENTIC_DAILY_MERGE_CAP),
     enableAutoMerge: (n, sha) => issues.enableAutoMerge(n, sha),
     fixup: runFixup,
   });

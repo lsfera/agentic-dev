@@ -33,3 +33,11 @@ test("detachAndRelaunch: starts the orchestrator entry point in the background, 
   assert.equal(options.env.AGENTIC_IN_CONTAINER, undefined);
   assert.equal(readFileSync(join(dir, ".sandcastle", "afk.pid"), "utf8"), "4242");
 });
+
+test("parseDailyCap: a non-negative integer, otherwise the default", async () => {
+  const { parseDailyCap } = await import("./env.ts");
+  const { DEFAULT_DAILY_CAP } = await import("./merge-policy.ts");
+  assert.equal(parseDailyCap("3"), 3);
+  assert.equal(parseDailyCap("0"), 0);
+  for (const bad of [undefined, "", " ", "-1", "2.5", "many"]) assert.equal(parseDailyCap(bad), DEFAULT_DAILY_CAP);
+});

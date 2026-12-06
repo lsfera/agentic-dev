@@ -15,6 +15,7 @@ import { causeOf, orLog } from "./infra.ts";
 import { countFixupRounds, fixupRoundComment } from "./fixup-rounds.ts";
 import { formatReviewAsComment } from "./issue-source.ts";
 import { findSecrets, type KnownSecret } from "./secret-scan.ts";
+import { DEFAULT_DAILY_CAP, mergePolicy, type MergeFacts } from "./merge-policy.ts";
 import { reduce, type Action, type Policy, type Pr, type ReviewOutput, type ReviewVerdict, type State } from "./reduce.ts";
 
 export const PIPELINE_MARKER = "<!-- agentic:pipeline -->";
@@ -103,8 +104,18 @@ export type FixupResult =
   | { readonly result: "blocked"; readonly reason?: string }
   | { readonly result: "failed"; readonly reason: string };
 
+/** The merge-policy facts only GitHub can answer; the pipeline knows the rest. */
+export type PrMergeFacts = Pick<
+  MergeFacts,
+  "branchUpToDate" | "changedLines" | "changedFiles" | "labels" | "autoMergesToday"
+>;
+
 export interface PipelineDeps {
   readonly policy: Policy;
+  /** Auto-merges allowed per day (default DEFAULT_DAILY_CAP). */
+  readonly dailyCap?: number;
+  /** Facts for merge-policy.ts about the PR at `sha`. A failure means no auto-merge. */
+  readonly mergeFacts: (issue: number, sha: string) => Effect.Effect<PrMergeFacts, unknown>;
   readonly snapshot: (issue: number) => Effect.Effect<PrSnapshot, unknown>;
   readonly comment: (prNumber: number, body: string) => Effect.Effect<void, unknown>;
   readonly addLabel: (issue: number, label: string) => Effect.Effect<void, unknown>;
@@ -235,6 +246,30 @@ export function createPipeline(deps: PipelineDeps) {
       for (const action of followUps) {
         if (action.type !== "EnableAutoMerge") {
           yield* execute([action]);
+          continue;
+        }
+        // Only a green, reviewed PR gets here; the policy adds size, paths, labels and the cap.
+        const decision = yield* deps.mergeFacts(issue, sha).pipe(
+          Effect.map((facts) =>
+            mergePolicy({
+              ...facts,
+              labels: [...facts.labels, ...snapshot.issueLabels],
+              ciStatus: status,
+              reviewerApproved: true,
+              blockingComments: 0,
+              paused: false,
+              dailyCap: deps.dailyCap ?? DEFAULT_DAILY_CAP,
+            }),
+          ),
+          Effect.catch((err) =>
+            Effect.succeed({ type: "WaitForHuman" as const, reason: `its merge facts could not be read (${String(causeOf(err))})` }),
+          ),
+        );
+        if (decision.type === "WaitForHuman") {
+          yield* deps.comment(snapshot.number, `Not auto-merging: ${decision.reason}. A person needs to merge this PR.`).pipe(
+            orLog(`${prefix} could not post the merge-policy comment:`),
+          );
+          yield* handOver(`the merge policy says wait: ${decision.reason}`);
           continue;
         }
         yield* deps.enableAutoMerge(issue, sha).pipe(

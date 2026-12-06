@@ -1,4 +1,5 @@
 /** Environment/credential/run-mode helpers for the orchestrator. Extracted from main.ts; re-exported there for existing consumers. */
+import { DEFAULT_DAILY_CAP } from "./merge-policy.ts";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { mkdirSync, openSync, closeSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -158,5 +159,11 @@ export function detachAndRelaunch(mode: string, spawnChild: DetachSpawn = spawn)
 /** Read the concurrency cap from AGENTIC_CONCURRENCY (default 1, serial). */
 export function parseConcurrency(): number {
   return Math.max(1, Number(process.env.AGENTIC_CONCURRENCY ?? "1") || 1);
+}
+
+/** AGENTIC_DAILY_MERGE_CAP: auto-merges per day. 0 sends every PR to a human; anything unusable keeps the default. */
+export function parseDailyCap(raw: string | undefined): number {
+  const n = Number(raw);
+  return raw !== undefined && raw.trim() !== "" && Number.isInteger(n) && n >= 0 ? n : DEFAULT_DAILY_CAP;
 }
 
