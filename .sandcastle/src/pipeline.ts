@@ -97,6 +97,12 @@ export interface ReviewResult {
   readonly output: ReviewOutput | null;
   /** False when the reviewer failed or its text was withheld: nothing to fix from. */
   readonly conclusive: boolean;
+  /**
+   * True when the review was deferred due to a quota / usage-limit: the
+   * pipeline must not post anything, hand the PR over, or write the handled
+   * marker — the next tick after the quota resets will review it again.
+   */
+  readonly deferred?: boolean;
 }
 
 export type FixupResult =
@@ -183,6 +189,7 @@ export function createPipeline(deps: PipelineDeps) {
     const max = deps.policy.maxFixupRounds ?? 2;
     let rounds = countFixupRounds(snapshot.ownComments);
     let movedOn = false;
+    let deferred = false;
     const state = (): State => ({
       issues: [], prs: [pr], inFlight: [issue], policy: deps.policy, fixupRounds: { [issue]: rounds },
     });
@@ -236,6 +243,12 @@ export function createPipeline(deps: PipelineDeps) {
       }
       const review = yield* deps.review(issue);
       console.log(`${prefix} review verdict: ${review.verdict}`);
+      if (review.deferred) {
+        // Quota / usage-limit: skip posting, skip hand-over, skip the handled
+        // marker so the next scan after the reset reviews it again.
+        deferred = true;
+        return;
+      }
       const { output } = review;
       if (review.verdict !== "pass" && output) {
         yield* deps.postReview(issue, output).pipe(orLog(`${prefix} could not post the review:`));
@@ -288,7 +301,7 @@ export function createPipeline(deps: PipelineDeps) {
       const details = status === "failure" ? yield* deps.failureDetails(snapshot.checks.filter(isFailed)) : undefined;
       console.log(`${prefix} CI ${status} on ${snapshot.headSha.slice(0, 7)}`);
       yield* execute(reduce(state(), { type: "CiFinished", pr, status, details }));
-      if (movedOn) return;
+      if (movedOn || deferred) return;
       handled.add(snapshot.headSha);
       yield* deps.comment(snapshot.number, handledMarker(snapshot.headSha));
     }).pipe(
