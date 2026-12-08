@@ -412,6 +412,55 @@ test("main loop with AGENTIC_RAG=1: a PR that merges while running causes one re
   assert.equal(r.reindexCount, 1, r.text);
 });
 
+test("main loop: AGENTIC_REVIEW_CONCURRENCY is logged with the pipeline message when AGENTIC_PIPELINE=1", async () => {
+  // Verifies that the env var is parsed and surfaced; full pipeline logic is in
+  // the pipeline unit tests. The PR has exhausted its fix-up rounds so it is
+  // handed to a human and the loop exits cleanly.
+  const fx = fixture("[]");
+  const pr = {
+    number: 40, headRefOid: "abc1234def", isCrossRepository: false, mergeable: "MERGEABLE", state: "OPEN",
+    statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE" }],
+    comments: ["<!-- agentic:pipeline -->", "<!-- agentic:fixup-round -->", "<!-- agentic:fixup-round -->"]
+      .map((body) => ({ body, viewerDidAuthor: true })),
+  };
+  writeFileSync(join(fx.root, "pr.json"), JSON.stringify(pr));
+  writeFileSync(join(fx.root, "open.json"), JSON.stringify([{ number: 40, headRefName: "agent/issue-7", isCrossRepository: false, mergeable: "MERGEABLE" }]));
+  writeFileSync(
+    join(fx.root, "bin", "gh"),
+    `#!/bin/sh
+echo "gh $*" >> "${fx.calls}"
+case "$*" in
+  *"pr list --state open"*) cat "${join(fx.root, "open.json")}" ;;
+  *"pr view agent/issue-7"*) cat "${join(fx.root, "pr.json")}" ;;
+  *"issue list"*|*"pr list"*|*"dependencies/blocked_by"*) echo '[]' ;;
+  *"issue view"*) echo '{"number":7,"title":"t","body":"b","labels":[]}' ;;
+  *) echo ok ;;
+esac
+`,
+  );
+  try {
+    const out = await new Promise<string>((resolve, reject) => {
+      const child = spawn(TSX, [MAIN], { cwd: fx.work, env: { ...fx.env, AGENTIC_PIPELINE: "1", AGENTIC_REVIEW_CONCURRENCY: "2", AGENTIC_RECONCILE_INTERVAL_MS: "200" } });
+      let text = "";
+      const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`timed out:\n${text}`)); }, 45_000);
+      let killing = false;
+      const onData = (d: Buffer) => {
+        text += d;
+        if (!killing && /parked for a human/.test(text)) {
+          killing = true;
+          setTimeout(() => child.kill("SIGTERM"), 1_500);
+        }
+      };
+      child.stdout.on("data", onData);
+      child.stderr.on("data", onData);
+      child.on("close", () => { clearTimeout(timer); resolve(text); });
+    });
+    assert.match(out, /pipeline on.*review concurrency: 2/);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
 test("main loop with AGENTIC_PIPELINE=1: a marked PR with red CI and no rounds left is handed to a human", async () => {
   const fx = fixture("[]");
   const pr = {

@@ -156,9 +156,15 @@ export function detachAndRelaunch(mode: string, spawnChild: DetachSpawn = spawn)
   console.log(`[cockpit] stop: kill $(cat ${pidPath}) && rm ${pidPath}`);
 }
 
-/** Read the concurrency cap from AGENTIC_CONCURRENCY (default 1, serial). */
+/** Read the implementation concurrency cap from AGENTIC_CONCURRENCY (default 1, serial). */
 export function parseConcurrency(): number {
   return Math.max(1, Number(process.env.AGENTIC_CONCURRENCY ?? "1") || 1);
+}
+
+/** Read the pipeline-step (review + fix-up) concurrency cap from
+ *  AGENTIC_REVIEW_CONCURRENCY (default 1). Same validation as parseConcurrency. */
+export function parseReviewConcurrency(): number {
+  return Math.max(1, Number(process.env.AGENTIC_REVIEW_CONCURRENCY ?? "1") || 1);
 }
 
 /** AGENTIC_DAILY_MERGE_CAP: auto-merges per day. 0 sends every PR to a human; anything unusable keeps the default. */

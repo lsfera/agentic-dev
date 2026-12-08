@@ -65,7 +65,7 @@ flowchart TB
 - **Images**: sandcastle's lean default, published to GHCR (`sandbox`, `sandbox-opencode`, `sandbox-rust`) or built locally from `.sandcastle/docker/` (ADR-0002, ADR-0014). Team conventions are injected as skills via `onSandboxReady` (ADR-0024, ADR-0025); a language whose toolchain the default image lacks has its own Dockerfile (Rust, .NET).
 - **Network**: attached to an MTU-corrected network created by the orchestrator (ADR-0013); the DooD socat proxy is bypassed via `resolveDockerHost` (ADR-0019).
 - **Lifecycle**: `createSandbox` + `await using`; labelled sandboxes are swept on startup and shutdown (ADR-0008, ADR-0019).
-- **Auth and concurrency**: Claude subscription OAuth token via `CLAUDE_CODE_OAUTH_TOKEN`; execution is serial by default because one seat shapes concurrency (ADR-0003); `AGENTIC_CONCURRENCY` raises it.
+- **Auth and concurrency**: Claude subscription OAuth token via `CLAUDE_CODE_OAUTH_TOKEN`; execution is serial by default because one seat shapes concurrency (ADR-0003); `AGENTIC_CONCURRENCY` raises the implementation cap. With `AGENTIC_PIPELINE=1`, `AGENTIC_REVIEW_CONCURRENCY` (default 1) caps pipeline steps (review + fix-up) independently — a review in flight never occupies an implementation slot.
 
 ## Issue → merge pipeline
 

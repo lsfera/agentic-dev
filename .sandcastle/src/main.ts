@@ -79,7 +79,7 @@ import { TokenMintError, createInstallationTokenProvider, gitAuthEnv, parseAppCo
 import { checkApp } from "./github-apps-check.ts";
 import { knownSecretsFromEnv, pushUnlessSecrets, sanitizeReviewOutput } from "./secret-guard.ts";
 import type { KnownSecret } from "./secret-scan.ts";
-import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency, parseDailyCap } from "./env.ts";
+import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency, parseReviewConcurrency, parseDailyCap } from "./env.ts";
 import { checkRagGate, reindexRag, deriveRagHost } from "./rag-gate.ts";
 
 // Public, test-facing surface — implementations moved to env.ts / infra.ts / webhook.ts.
@@ -94,7 +94,7 @@ export {
   parseSmeeEvent, shouldProcessDelivery, startSmeeListener, type SignatureVerdict, type SmeeEvent, type SmeeHandler,
 } from "./webhook.ts";
 export {
-  parseOrchEnv, resolveDockerHost, resolveCredentials, resolveRunMode, parseConcurrency,
+  parseOrchEnv, resolveDockerHost, resolveCredentials, resolveRunMode, parseConcurrency, parseReviewConcurrency,
   type ResolvedCredentials,
 } from "./env.ts";
 
@@ -326,6 +326,24 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   // first suspension" dedupe below relies on fibers running synchronously
   // until their first async step.
   const inFlight: number[] = [];
+  // Issue ids whose pipeline step (review + possible fix-up) is currently
+  // running. Separate from inFlight so the two caps are independent.
+  const inFlightReview: number[] = [];
+  // Serialise the git operations in the fixup path (refreshBase + syncAgentBranch)
+  // so concurrent fixup steps don't race on the orchestrator's checkout.
+  let gitFixupLock: Promise<void> = Promise.resolve();
+  const withGitFixupLock = <A, E>(fn: () => Effect.Effect<A, E>): Effect.Effect<A, E> =>
+    Effect.gen(function* () {
+      let resolveNext!: () => void;
+      const myTurn = gitFixupLock;
+      gitFixupLock = new Promise<void>((r) => { resolveNext = r; });
+      yield* Effect.promise(() => myTurn);
+      try {
+        return yield* fn();
+      } finally {
+        resolveNext();
+      }
+    }) as Effect.Effect<A, E>;
   // Per-issue count of SandboxFailed events dispatched this run. Persists
   // across ticks so the retry cap is enforced within a single orchestrator run.
   const failedAttempts: Record<number, number> = {};
@@ -342,8 +360,13 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     return fiber;
   };
 
-  const policy: Policy = { concurrency: parseConcurrency(), mode, pipeline: pipelineOn, rag: process.env.AGENTIC_RAG === '1' };
-  if (pipelineOn) console.log(`[${mode}] pipeline on: review after green CI, fix-ups on the ${fixupTier} tier`);
+  const policy: Policy = {
+    concurrency: { implement: parseConcurrency(), review: parseReviewConcurrency() },
+    mode,
+    pipeline: pipelineOn,
+    rag: process.env.AGENTIC_RAG === '1',
+  };
+  if (pipelineOn) console.log(`[${mode}] pipeline on: review after green CI, fix-ups on the ${fixupTier} tier (review concurrency: ${policy.concurrency.review})`);
 
   // Circuit-breaker in-process guard: SHAs for which we have already fired
   // (created a revert PR + pause issue this run) so we don't fire again on the
@@ -376,7 +399,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       const openPrsNow = yield* gh("listOpenPrs", issues.listOpenPrs());
       const allPrsNow = [...mergedPrsNow, ...openPrsNow];
 
-      const unblockState: State = { issues: allIssues, prs: allPrsNow, inFlight, policy };
+      const unblockState: State = { issues: allIssues, prs: allPrsNow, inFlight, inFlightReview, policy };
       const unblockActions = reduce(unblockState, { type: "PrMerged", pr });
       for (const action of unblockActions) {
         if (action.type === "Relabel") {
@@ -478,6 +501,8 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   };
 
   // A fix-up round runs with the RAG gate evaluated just before its sandbox starts (fails open).
+  // Git operations (refreshBase + syncAgentBranch) are serialised via withGitFixupLock so
+  // concurrent fix-up steps don't race on the orchestrator's checkout.
   const runFixup = (n: number, brief: string): Effect.Effect<FixupResult> =>
     fixupIssue(n, brief, {
       issues,
@@ -488,6 +513,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       mode,
       gitGuard,
       knownSecrets,
+      gitLock: withGitFixupLock,
     }).pipe(
       Effect.tap((result) => {
         if (result.result === "deferred") {
@@ -606,10 +632,12 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       if (action.type === "StartReview") {
         // Re-run the read-only AI review on the existing PR (idempotent).
         // Runs in the background so startup is not blocked.
+        // Boot-reconcile reviews count against the review cap (AC-4).
         const pr = action.pr;
         const n = pr.issue;
         const prefix = `[${mode}] boot reconcile: #${n}`;
         console.log(`${prefix} agent:in-review + open PR — re-running AI review`);
+        inFlightReview.push(n);
         const rereview = Effect.gen(function* () {
           const { verdict, output, headSha, deferred } = yield* reviewPr(n, prefix);
           if (deferred) {
@@ -617,10 +645,12 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
             return;
           }
           console.log(`${prefix} review verdict: ${verdict}`);
-          const reconcileState: State = { issues: bootIssues, prs: bootOpenPrs, inFlight, policy };
+          const reconcileState: State = { issues: bootIssues, prs: bootOpenPrs, inFlight, inFlightReview, policy };
           const followUps = reduce(reconcileState, { type: "ReviewFinished", issue: n, pr, verdict });
           yield* applyReviewActions(followUps, n, output, headSha, prefix);
-        });
+        }).pipe(
+          Effect.ensuring(Effect.sync(() => { inFlightReview.splice(inFlightReview.indexOf(n), 1); })),
+        );
         track(yield* Effect.forkChild(rereview));
       }
     }
@@ -632,7 +662,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     const bootAllPrs = [...bootMergedPrs, ...bootOpenPrs];
     for (const bootPr of bootMergedPrs) {
       seenMerges.add(bootPr.issue);
-      const unblockState: State = { issues: bootIssues, prs: bootAllPrs, inFlight, policy };
+      const unblockState: State = { issues: bootIssues, prs: bootAllPrs, inFlight, inFlightReview, policy };
       const unblockActions = reduce(unblockState, { type: "PrMerged", pr: bootPr });
       for (const unblockAction of unblockActions) {
         if (unblockAction.type === "Relabel") {
@@ -758,7 +788,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
           );
         }
         const attempts = failedAttempts[n] ?? 0;
-        const failState: State = { issues: ready, prs: allPrs, inFlight, policy, failedAttempts };
+        const failState: State = { issues: ready, prs: allPrs, inFlight, inFlightReview, policy, failedAttempts };
         const failActions = reduce(failState, { type: "SandboxFailed", issue: n });
         failedAttempts[n] = attempts + 1;
         for (const action of failActions) {
@@ -802,6 +832,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
           issues: ready,
           prs: [...allPrs, openedPr],
           inFlight,
+          inFlightReview,
           policy,
         };
         const finishActions = reduce(finishState, { type: "SandboxFinished", issue: n, pr: openedPr });
@@ -1009,16 +1040,20 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
 
     // Open factory PRs come first: finish what is started before starting more.
     // Skip when quota is active to avoid kicking off reviews that will fail.
+    // Pipeline steps use inFlightReview (review cap), not inFlight (impl cap),
+    // so the two pools are independent. An issue already implementing (inFlight)
+    // cannot also be reviewed: skip it (AC-3).
     if (pipelineOn && !isQuotaActive) {
       for (const open of allPrs.filter((pr) => !pr.merged)) {
-        if (inFlight.length >= policy.concurrency) break;
+        if (inFlightReview.length >= policy.concurrency.review) break;
         const n = open.issue;
-        if (inFlight.includes(n)) continue;
+        if (inFlightReview.includes(n)) continue;
+        if (inFlight.includes(n)) continue; // AC-3: never implement and review simultaneously
         const work = yield* pipeline.scan(n);
         if (!work) continue;
-        inFlight.push(n);
+        inFlightReview.push(n);
         const step = pipeline.run(work).pipe(
-          Effect.ensuring(Effect.sync(() => { inFlight.splice(inFlight.indexOf(n), 1); })),
+          Effect.ensuring(Effect.sync(() => { inFlightReview.splice(inFlightReview.indexOf(n), 1); })),
         );
         track(yield* Effect.forkChild(step));
       }
@@ -1028,6 +1063,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       issues: ready,
       prs: allPrs,
       inFlight,
+      inFlightReview,
       policy,
       paused: paused || isQuotaActive,
     };
@@ -1076,7 +1112,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     for (const start of starts) {
       const n = start.issueId;
       inFlight.push(n);
-      console.log(`[${mode}] #${n} starting (${inFlight.length}/${policy.concurrency} slots in use)`);
+      console.log(`[${mode}] #${n} starting (${inFlight.length}/${policy.concurrency.implement} slots in use)`);
       track(yield* Effect.forkChild(handleIssue(n, { ready, allPrs })));
     }
 
@@ -1158,12 +1194,19 @@ export const fixupIssue = (
     readonly gitGuard: GitGuard;
     readonly knownSecrets: readonly KnownSecret[];
     readonly sleep?: Sleep;
+    /** Optional lock that serialises git operations to avoid concurrent-fixup
+     *  races on the orchestrator's checkout. Identity (no lock) when omitted. */
+    readonly gitLock?: <A, E>(fn: () => Effect.Effect<A, E>) => Effect.Effect<A, E>;
   },
 ): Effect.Effect<FixupResult> => {
   const { issues, base, mode, gitGuard, knownSecrets, sleep } = deps;
+  const gitLock = deps.gitLock ?? (<A, E>(fn: () => Effect.Effect<A, E>) => fn());
   return Effect.gen(function* () {
-    yield* refreshBaseEffect(base, gitGuard.run);
-    yield* syncAgentBranchEffect(n, gitGuard.run);
+    yield* gitLock(() =>
+      refreshBaseEffect(base, gitGuard.run).pipe(
+        Effect.andThen(syncAgentBranchEffect(n, gitGuard.run)),
+      ),
+    );
     const issue = yield* issues.get(n);
     const runner = yield* deps.runner;
     const outcome = yield* runner.runIssue(issue, brief);

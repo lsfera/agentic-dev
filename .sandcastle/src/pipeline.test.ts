@@ -54,7 +54,7 @@ function harness(opts: {
   const queued = [...(opts.reviews ?? [])];
   const note = (entry: string) => Effect.sync(() => { log.push(entry); });
   const deps: PipelineDeps = {
-    policy: { concurrency: 1, mode: "afk", pipeline: true, ...opts.policy },
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "afk", pipeline: true, ...opts.policy },
     snapshot: () => Effect.sync(opts.snap ?? (() => snapshot())),
     comment: (_pr, body) => Effect.sync(() => { comments.push(body); }),
     addLabel: (_n, label) => note(`add ${label}`),
@@ -279,7 +279,7 @@ function harnessWithPaused(paused: () => boolean) {
   const log: string[] = [];
   const comments: string[] = [];
   const deps: PipelineDeps = {
-    policy: { concurrency: 1, mode: "afk", pipeline: true },
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "afk", pipeline: true },
     paused,
     snapshot: () => Effect.sync(() => snapshot()),
     comment: (_pr, body) => Effect.sync(() => { comments.push(body); }),
