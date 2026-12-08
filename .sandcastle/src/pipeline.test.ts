@@ -62,7 +62,7 @@ function harness(opts: {
     failureDetails: () => Effect.succeed("test job failed"),
     syncBranch: () => Effect.succeed(opts.syncedSha ?? "aaa"),
     review: () => note("review").pipe(Effect.map(() => queued.shift() ?? opts.review ?? pass)),
-    postReview: () => note("post review"),
+    postReview: (_n, output, sha) => note(output.verdict === "pass" ? `approve ${sha}` : "post review"),
     dailyCap: opts.dailyCap,
     mergeFacts: () =>
       opts.facts === "unreadable"
@@ -95,7 +95,7 @@ test("a settled result counts only once seen twice, so late-registering checks a
 test("green CI: review, then auto-merge pinned to the reviewed commit, then the commit is marked handled", async () => {
   const h = harness();
   await h.settle();
-  assert.deepEqual(h.log, [`add ${IN_REVIEW_LABEL}`, "review", "auto-merge aaa", `remove ${IN_REVIEW_LABEL}`]);
+  assert.deepEqual(h.log, [`add ${IN_REVIEW_LABEL}`, "review", "approve aaa", "auto-merge aaa", `remove ${IN_REVIEW_LABEL}`]);
   assert.deepEqual(h.comments, [handledMarker("aaa")]);
   assert.equal(await h.tick(), null, "the same commit is not handled twice");
 });
@@ -361,4 +361,22 @@ test("a quota-deferred fix-up does not count against maxFixupRounds after restar
   // Should run a fix-up (not go to human), because net rounds = 0
   assert.ok(h.log.includes("fixup"), "fix-up must run after a refunded round");
   assert.ok(!h.log.includes(`add ${HUMAN_LABEL}`), "must not hand over — budget not spent");
+});
+
+test("after requested changes and a fix-up, the passing review approves the new commit", async () => {
+  let head = "aaa";
+  const opts = { snap: () => snapshot({ headSha: head }), syncedSha: head, reviews: [changes] };
+  const h = harness(opts);
+  await h.settle();
+  assert.ok(h.log.includes("post review") && !h.log.some((l) => l.startsWith("approve")), h.log.join(","));
+  head = opts.syncedSha = "bbb";
+  await h.settle();
+  const approved = h.log.indexOf("approve bbb");
+  assert.ok(approved >= 0 && approved < h.log.indexOf("auto-merge bbb"), h.log.join(","));
+});
+
+test("a passing review with no usable result approves nothing", async () => {
+  const h = harness({ review: { ...pass, conclusive: false } });
+  await h.settle();
+  assert.ok(!h.log.some((l) => l.startsWith("approve")), h.log.join(","));
 });

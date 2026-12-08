@@ -156,5 +156,10 @@ review on it (GitHub returns HTTP 422 for self-reviews). With the reviewer App c
 is submitted as the reviewer App identity instead. If the reviewer App is not configured, the
 orchestrator falls back to a plain PR comment carrying the same feedback.
 
+A passing review is submitted as `APPROVE`, pinned to the reviewed commit, so the App's earlier
+request for changes does not stay on the PR. Without the reviewer App a passing review posts nothing.
+Whether GitHub counts this approval towards a repository's required approvals has not been checked
+(#292); if it does, the factory satisfies that rule itself.
+
 With `AGENTIC_PIPELINE=1`, the reviewer App's installation is verified at startup and any problems are
 logged as warnings — startup is never refused for reviewer App issues.

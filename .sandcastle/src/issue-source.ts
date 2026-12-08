@@ -22,10 +22,13 @@ const exec = promisify(execFile);
  * unavailable (self-review restriction — see postPrReview).
  */
 export function formatReviewAsComment(output: ReviewOutput): string {
-  const header = `**AI review: ${output.verdict}**\n\n${output.summary}`;
+  // The text is the model's and is posted under the orchestrator's identity, whose
+  // PR comments carry its hidden markers: no HTML comment may survive in it.
+  const inert = (text: string) => text.replaceAll("<!--", "&lt;!--");
+  const header = `**AI review: ${output.verdict}**\n\n${inert(output.summary)}`;
   if (output.comments.length === 0) return header;
   const commentsBlock = output.comments
-    .map((c) => `**${c.path}:${c.line}** — ${c.body}`)
+    .map((c) => `**${inert(c.path)}:${c.line}** — ${inert(c.body)}`)
     .join("\n\n");
   return `${header}\n\n---\n${commentsBlock}`;
 }
@@ -450,6 +453,13 @@ export class IssueSource {
     );
   }
 
+  /** The head commit of the issue's PR. */
+  prHeadSha(issueId: number): Effect.Effect<string, GhError> {
+    return this.ghJson<{ headRefOid: string }>("prHeadSha", ["pr", "view", `agent/issue-${issueId}`, "--json", "headRefOid"]).pipe(
+      Effect.map((pr) => pr.headRefOid),
+    );
+  }
+
   /**
    * Post an AI review on the PR for the given issue.
    *
@@ -459,20 +469,29 @@ export class IssueSource {
    * is APPROVE for a passing verdict and REQUEST_CHANGES for changes-requested,
    * so the reviewer App's own earlier request for changes is replaced by an APPROVE.
    *
+   * A passing verdict is posted only as the reviewer App, and only while the PR is
+   * still at `reviewedSha`: a commit nobody reviewed is never approved.
+   *
    * Without a reviewer App token, falls back to the existing gh-api path with a
    * two-stage fallback: inline → body-only → plain PR comment.
    */
-  postPrReview(issueId: number, output: ReviewOutput): Effect.Effect<void, GhError> {
+  postPrReview(issueId: number, output: ReviewOutput, reviewedSha?: string): Effect.Effect<void, GhError> {
     const self = this;
     return Effect.gen(function* () {
+      const passed = output.verdict === "pass";
+      if (passed && !self.opts?.reviewerTokenProvider) return;
       const prInfo = yield* self.ghJson<{ number: number; headRefOid: string }>("postPrReview", [
         "pr", "view", `agent/issue-${issueId}`,
         "--json", "number,headRefOid",
       ]);
 
-      const event = output.verdict === "pass" ? "APPROVE" : "REQUEST_CHANGES";
+      if (passed && prInfo.headRefOid !== reviewedSha) {
+        console.warn(`[issue-source] not approving #${prInfo.number}: the PR is not at the reviewed commit`);
+        return;
+      }
+      const event = passed ? "APPROVE" : "REQUEST_CHANGES";
       const reviewBody = {
-        commit_id: prInfo.headRefOid,
+        commit_id: reviewedSha ?? prInfo.headRefOid,
         event,
         body: output.summary,
         comments: output.comments.map((c) => ({
@@ -489,7 +508,7 @@ export class IssueSource {
         const apiRepo = fetchApiRepo ?? self.repo;
         if (!apiRepo) {
           console.warn(`[issue-source] reviewer App token is set but repo slug is unknown — falling back to plain PR comment`);
-          yield* self.comment(issueId, formatReviewAsComment(output));
+          yield* self.prComment(prInfo.number, formatReviewAsComment(output));
           return;
         }
         const posted = yield* Effect.promise(async () => {
@@ -529,7 +548,7 @@ export class IssueSource {
           }
           return false;
         });
-        if (!posted) yield* self.comment(issueId, formatReviewAsComment(output));
+        if (!posted) yield* self.prComment(prInfo.number, formatReviewAsComment(output));
         return;
       }
 
@@ -566,7 +585,7 @@ export class IssueSource {
       );
       if (bodyOnly) return;
 
-      yield* self.comment(issueId, formatReviewAsComment(output));
+      yield* self.prComment(prInfo.number, formatReviewAsComment(output));
     });
   }
 

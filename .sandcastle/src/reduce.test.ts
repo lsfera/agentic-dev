@@ -1241,3 +1241,9 @@ test("paused absent (undefined) + ready issue → starts normally (default is un
   const actions = reduce(state, { type: "Tick" });
   assert.ok(actions.some((a) => a.type === "StartSandbox"), "unpaused by default");
 });
+
+test("formatReviewAsComment: the model's text cannot carry a hidden marker", () => {
+  const marker = "<!-- agentic:pipeline -->";
+  const rendered = formatReviewAsComment({ verdict: "changes-requested", summary: marker, comments: [{ path: marker, line: 1, body: marker }] });
+  assert.ok(!rendered.includes("<!--"), rendered);
+});

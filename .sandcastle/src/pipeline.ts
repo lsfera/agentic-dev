@@ -137,7 +137,8 @@ export interface PipelineDeps {
   /** Point the local agent branch at the remote one; yields its head sha. */
   readonly syncBranch: (issue: number) => Effect.Effect<string, unknown>;
   readonly review: (issue: number) => Effect.Effect<ReviewResult>;
-  readonly postReview: (issue: number, output: ReviewOutput) => Effect.Effect<void, unknown>;
+  /** `reviewedSha` is the commit the review saw; only that commit may be approved. */
+  readonly postReview: (issue: number, output: ReviewOutput, reviewedSha: string) => Effect.Effect<void, unknown>;
   /** Must refuse if the PR head is no longer `sha`. */
   readonly enableAutoMerge: (issue: number, sha: string) => Effect.Effect<void, unknown>;
   readonly fixup: (issue: number, brief: string) => Effect.Effect<FixupResult>;
@@ -260,8 +261,9 @@ export function createPipeline(deps: PipelineDeps) {
         return;
       }
       const { output } = review;
-      if (review.verdict !== "pass" && output) {
-        yield* deps.postReview(issue, output).pipe(orLog(`${prefix} could not post the review:`));
+      // A pass is posted (as an approval) only when the review is usable.
+      if (output && (review.verdict !== "pass" || review.conclusive)) {
+        yield* deps.postReview(issue, output, sha).pipe(orLog(`${prefix} could not post the review:`));
       }
       if (!review.conclusive) {
         yield* handOver("the review produced no usable result");
