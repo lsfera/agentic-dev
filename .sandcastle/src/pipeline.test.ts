@@ -334,3 +334,31 @@ test("after a quota-limited review the next scan reviews the same commit again",
   assert.equal(h.log.filter((l) => l === "review").length, 2);
   assert.ok(h.log.some((l) => l.startsWith("auto-merge")), h.log.join(","));
 });
+
+const deferredFixup: FixupResult = { result: "deferred", resetAt: null };
+
+test("a quota-deferred fix-up: posts refund comment, no hand-over, no handled marker", async () => {
+  const h = harness({ snap: () => snapshot({ checks: [red] }), fixups: [deferredFixup] });
+  await h.settle();
+  assert.ok(h.log.includes("fixup"), "fix-up was run");
+  assert.ok(!h.log.includes(`add ${HUMAN_LABEL}`), "must not hand over to human");
+  assert.ok(!h.comments.some((c) => c.includes("agentic:pipeline-handled")), "must not write handled marker");
+  const { FIXUP_ROUND_REFUND_MARKER } = await import("./fixup-rounds.ts");
+  assert.ok(h.comments.some((c) => c.includes(FIXUP_ROUND_REFUND_MARKER)), "must post refund comment");
+});
+
+test("a quota-deferred fix-up does not count against maxFixupRounds after restart", async () => {
+  const { fixupRoundRefundComment } = await import("./fixup-rounds.ts");
+  // Simulate restart: snapshot already has a round marker + refund (net = 0 rounds used)
+  const h = harness({
+    snap: () => snapshot({
+      checks: [red],
+      ownComments: [PIPELINE_MARKER, fixupRoundComment(1, 2), fixupRoundRefundComment()],
+    }),
+    fixups: [{ result: "pushed" }],
+  });
+  await h.settle();
+  // Should run a fix-up (not go to human), because net rounds = 0
+  assert.ok(h.log.includes("fixup"), "fix-up must run after a refunded round");
+  assert.ok(!h.log.includes(`add ${HUMAN_LABEL}`), "must not hand over — budget not spent");
+});
