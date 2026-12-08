@@ -64,7 +64,10 @@ export interface Pr {
 export type Mode = "afk" | "hitl";
 
 export interface Policy {
-  readonly concurrency: number;
+  /** Implementation sandbox cap (AGENTIC_CONCURRENCY) and pipeline-step cap
+   *  (AGENTIC_REVIEW_CONCURRENCY). Without AGENTIC_PIPELINE=1 the review cap
+   *  is unused; pass `{ implement: n, review: 1 }` to match prior behaviour. */
+  readonly concurrency: { readonly implement: number; readonly review: number };
   readonly mode: Mode;
   /** Maximum retries per issue within a single orchestrator run (default 2). */
   readonly maxRetries?: number;
@@ -82,8 +85,13 @@ export interface State {
   readonly issues: Issue[];
   readonly prs: Pr[];
   readonly policy: Policy;
-  /** Issue ids whose sandbox is currently running. */
+  /** Issue ids whose implementation sandbox is currently running. */
   readonly inFlight: number[];
+  /** Issue ids whose pipeline step (review + possible fix-up) is currently
+   *  running. Only populated when AGENTIC_PIPELINE=1 is in effect. The stop
+   *  condition checks both arrays so the loop stays alive while either kind of
+   *  work is in flight. */
+  readonly inFlightReview?: number[];
   /** Per-issue count of SandboxFailed events dispatched this run (default {}). */
   readonly failedAttempts?: Record<number, number>;
   /** Fix-up rounds already started for each issue's open PR (default {}). */
@@ -296,14 +304,15 @@ function onTick(state: State): Action[] {
   // resumes once the human closes the agent:paused issue on GitHub.
   if (state.paused) return [];
 
-  // Stop only when the world is quiet: nothing to start, nothing running, and
-  // no PRs awaiting merge.
-  if (ready.length === 0 && state.inFlight.length === 0 && !pendingMerge) {
+  // Stop only when both kinds of work are quiet: nothing to start, nothing
+  // implementing or reviewing, and no PRs awaiting merge.
+  const inFlightReviewCount = (state.inFlightReview ?? []).length;
+  if (ready.length === 0 && state.inFlight.length === 0 && inFlightReviewCount === 0 && !pendingMerge) {
     return [{ type: "Stop" }];
   }
 
-  // Serial by default: never exceed the concurrency cap, counting in-flight work.
-  const slots = Math.max(0, state.policy.concurrency - state.inFlight.length);
+  // Never exceed the implementation cap, counting in-flight implementation work.
+  const slots = Math.max(0, state.policy.concurrency.implement - state.inFlight.length);
   const toStart = ready.slice(0, slots);
   // Emit StartSandbox then Relabel(agent:in-progress) for each claimed issue.
   // The label is the durable mirror written at claim time (ADR-0021).

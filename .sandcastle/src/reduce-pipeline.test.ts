@@ -12,11 +12,11 @@ const state = (over: Partial<State> = {}): State => ({
   issues: [],
   prs: [pr],
   inFlight: [],
-  policy: { concurrency: 1, mode: "afk", pipeline: true },
+  policy: { concurrency: { implement: 1, review: 1 }, mode: "afk", pipeline: true },
   ...over,
 });
 
-const hitl = state({ policy: { concurrency: 1, mode: "hitl", pipeline: true } });
+const hitl = state({ policy: { concurrency: { implement: 1, review: 1 }, mode: "hitl", pipeline: true } });
 
 const types = (s: State, event: Parameters<typeof reduce>[1]) => reduce(s, event).map((a) => a.type);
 
@@ -27,7 +27,7 @@ test("a finished sandbox waits for CI before any review", () => {
 });
 
 test("without the pipeline flag a finished sandbox is reviewed straight away, as before", () => {
-  const legacy = state({ policy: { concurrency: 1, mode: "afk" } });
+  const legacy = state({ policy: { concurrency: { implement: 1, review: 1 }, mode: "afk" } });
   assert.deepEqual(types(legacy, { type: "SandboxFinished", issue: 7, pr }), ["RemoveLabel", "Relabel", "StartReview"]);
 });
 
@@ -72,7 +72,7 @@ for (const event of failing) {
 }
 
 test("maxFixupRounds 0 sends the first failure to a human", () => {
-  const none = state({ policy: { concurrency: 1, mode: "afk", pipeline: true, maxFixupRounds: 0 } });
+  const none = state({ policy: { concurrency: { implement: 1, review: 1 }, mode: "afk", pipeline: true, maxFixupRounds: 0 } });
   assert.deepEqual(types(none, { type: "CiFinished", pr, status: "failure" }), ["WaitForHuman"]);
 });
 
@@ -91,7 +91,7 @@ test("hitl never starts a fix-up or an AI review", () => {
 });
 
 test("pipeline events are ignored without the flag", () => {
-  const legacy = state({ policy: { concurrency: 1, mode: "afk" } });
+  const legacy = state({ policy: { concurrency: { implement: 1, review: 1 }, mode: "afk" } });
   assert.deepEqual(reduce(legacy, { type: "CiFinished", pr, status: "success" }), []);
   assert.deepEqual(reduce(legacy, { type: "FixupFailed", pr }), []);
 });

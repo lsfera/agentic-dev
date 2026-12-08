@@ -91,6 +91,7 @@ resolved `AGENTIC_*` env without launching.
 - `SMEE_URL` / `WEBHOOK_SECRET` — optional smee.io channel for `PR merged` webhooks and the secret that signs them; without it the orchestrator polls (ADR-0008)
 - `AGENTIC_PIPELINE` — `1` to review only after green CI, with up to two fix-up runs per PR before handing over with `ready-for-human` (afk only; off by default; ADR-0034)
 - `AGENTIC_FIXUP_TIER` — agent tier for fix-up runs: `local` (default) or `claude`
+- `AGENTIC_REVIEW_CONCURRENCY` — pipeline steps (a review and any fix-up it triggers) running at once (default 1), separate from `--concurrency`, so one can run beside an implementation
 - `AGENTIC_DAILY_MERGE_CAP` — auto-merges per day under the pipeline (default 5; 0 means a person merges everything)
 - `GITHUB_REVIEWER_APP_ID` / `GITHUB_REVIEWER_APP_PRIVATE_KEY_PATH` — optional reviewer GitHub App that posts the AI review
 - `SANDCASTLE_IMAGE` — inner image for the claude tier (default: `sandcastle:local`)

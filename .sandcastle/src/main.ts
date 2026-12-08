@@ -79,7 +79,7 @@ import { TokenMintError, createInstallationTokenProvider, gitAuthEnv, parseAppCo
 import { checkApp } from "./github-apps-check.ts";
 import { knownSecretsFromEnv, pushUnlessSecrets, sanitizeReviewOutput } from "./secret-guard.ts";
 import type { KnownSecret } from "./secret-scan.ts";
-import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency, parseDailyCap } from "./env.ts";
+import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency, parseReviewConcurrency, parseDailyCap } from "./env.ts";
 import { checkRagGate, reindexRag, deriveRagHost } from "./rag-gate.ts";
 
 // Public, test-facing surface — implementations moved to env.ts / infra.ts / webhook.ts.
@@ -94,7 +94,7 @@ export {
   parseSmeeEvent, shouldProcessDelivery, startSmeeListener, type SignatureVerdict, type SmeeEvent, type SmeeHandler,
 } from "./webhook.ts";
 export {
-  parseOrchEnv, resolveDockerHost, resolveCredentials, resolveRunMode, parseConcurrency,
+  parseOrchEnv, resolveDockerHost, resolveCredentials, resolveRunMode, parseConcurrency, parseReviewConcurrency,
   type ResolvedCredentials,
 } from "./env.ts";
 
@@ -284,6 +284,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     localModel: process.env.AGENTIC_LOCAL_MODEL,
     localImageName: process.env.SANDCASTLE_OPENCODE_IMAGE,
     cwd: repoRoot,
+    baseBranch: base,
     network,
     containerUid,
     containerGid,
@@ -326,6 +327,9 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   // first suspension" dedupe below relies on fibers running synchronously
   // until their first async step.
   const inFlight: number[] = [];
+  // Issue ids whose pipeline step (review + possible fix-up) is currently
+  // running. Separate from inFlight so the two caps are independent.
+  const inFlightReview: number[] = [];
   // Per-issue count of SandboxFailed events dispatched this run. Persists
   // across ticks so the retry cap is enforced within a single orchestrator run.
   const failedAttempts: Record<number, number> = {};
@@ -342,8 +346,13 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     return fiber;
   };
 
-  const policy: Policy = { concurrency: parseConcurrency(), mode, pipeline: pipelineOn, rag: process.env.AGENTIC_RAG === '1' };
-  if (pipelineOn) console.log(`[${mode}] pipeline on: review after green CI, fix-ups on the ${fixupTier} tier`);
+  const policy: Policy = {
+    concurrency: { implement: parseConcurrency(), review: parseReviewConcurrency() },
+    mode,
+    pipeline: pipelineOn,
+    rag: process.env.AGENTIC_RAG === '1',
+  };
+  if (pipelineOn) console.log(`[${mode}] pipeline on: review after green CI, fix-ups on the ${fixupTier} tier (review concurrency: ${policy.concurrency.review})`);
 
   // Circuit-breaker in-process guard: SHAs for which we have already fired
   // (created a revert PR + pause issue this run) so we don't fire again on the
@@ -376,7 +385,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       const openPrsNow = yield* gh("listOpenPrs", issues.listOpenPrs());
       const allPrsNow = [...mergedPrsNow, ...openPrsNow];
 
-      const unblockState: State = { issues: allIssues, prs: allPrsNow, inFlight, policy };
+      const unblockState: State = { issues: allIssues, prs: allPrsNow, inFlight, inFlightReview, policy };
       const unblockActions = reduce(unblockState, { type: "PrMerged", pr });
       for (const action of unblockActions) {
         if (action.type === "Relabel") {
@@ -386,7 +395,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
         if (action.type === "Reindex") {
           console.log(`[${mode}] #${pr.issue} merged — refreshing base and reindexing RAG sidecar`);
           // Bring origin/<base> up to date first so the sidecar indexes the new tip.
-          yield* refreshBaseEffect(base, gitGuard.run).pipe(
+          yield* gitGuard.exclusive(refreshBaseEffect(base, gitGuard.run)).pipe(
             Effect.tapError((err) =>
               Effect.sync(() => console.warn(`[${mode}] refreshBase before RAG reindex failed:`, causeOf(err))),
             ),
@@ -507,7 +516,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     removeLabel: (n, label) => issues.removeLabel(n, label),
     failureDetails: (failed) => describeFailures(failed, (job) => issues.failedJobLog(job), knownSecrets),
     syncBranch: (n) =>
-      refreshBaseEffect(base, gitGuard.run).pipe(Effect.andThen(syncAgentBranchEffect(n, gitGuard.run))),
+      gitGuard.exclusive(refreshBaseEffect(base, gitGuard.run).pipe(Effect.andThen(syncAgentBranchEffect(n, gitGuard.run)))),
     review: (n) => reviewPr(n, `[pipeline] #${n}`),
     postReview: (n, output, sha) => issues.postPrReview(n, output, sha),
     mergeFacts: (n, sha) => issues.prMergeFacts(n, sha, base),
@@ -606,10 +615,12 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       if (action.type === "StartReview") {
         // Re-run the read-only AI review on the existing PR (idempotent).
         // Runs in the background so startup is not blocked.
+        // Boot-reconcile reviews count against the review cap (AC-4).
         const pr = action.pr;
         const n = pr.issue;
         const prefix = `[${mode}] boot reconcile: #${n}`;
         console.log(`${prefix} agent:in-review + open PR — re-running AI review`);
+        inFlightReview.push(n);
         const rereview = Effect.gen(function* () {
           const { verdict, output, headSha, deferred } = yield* reviewPr(n, prefix);
           if (deferred) {
@@ -617,10 +628,12 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
             return;
           }
           console.log(`${prefix} review verdict: ${verdict}`);
-          const reconcileState: State = { issues: bootIssues, prs: bootOpenPrs, inFlight, policy };
+          const reconcileState: State = { issues: bootIssues, prs: bootOpenPrs, inFlight, inFlightReview, policy };
           const followUps = reduce(reconcileState, { type: "ReviewFinished", issue: n, pr, verdict });
           yield* applyReviewActions(followUps, n, output, headSha, prefix);
-        });
+        }).pipe(
+          Effect.ensuring(Effect.sync(() => { inFlightReview.splice(inFlightReview.indexOf(n), 1); })),
+        );
         track(yield* Effect.forkChild(rereview));
       }
     }
@@ -632,7 +645,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     const bootAllPrs = [...bootMergedPrs, ...bootOpenPrs];
     for (const bootPr of bootMergedPrs) {
       seenMerges.add(bootPr.issue);
-      const unblockState: State = { issues: bootIssues, prs: bootAllPrs, inFlight, policy };
+      const unblockState: State = { issues: bootIssues, prs: bootAllPrs, inFlight, inFlightReview, policy };
       const unblockActions = reduce(unblockState, { type: "PrMerged", pr: bootPr });
       for (const unblockAction of unblockActions) {
         if (unblockAction.type === "Relabel") {
@@ -648,7 +661,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     }
     if (bootNeedsReindex) {
       console.log(`[${mode}] boot reconcile: refreshing base and reindexing RAG sidecar (once for all prior merges)`);
-      yield* refreshBaseEffect(base, gitGuard.run).pipe(
+      yield* gitGuard.exclusive(refreshBaseEffect(base, gitGuard.run)).pipe(
         Effect.tapError((err) =>
           Effect.sync(() => console.warn(`[${mode}] boot reconcile: refreshBase before RAG reindex failed:`, causeOf(err))),
         ),
@@ -758,7 +771,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
           );
         }
         const attempts = failedAttempts[n] ?? 0;
-        const failState: State = { issues: ready, prs: allPrs, inFlight, policy, failedAttempts };
+        const failState: State = { issues: ready, prs: allPrs, inFlight, inFlightReview, policy, failedAttempts };
         const failActions = reduce(failState, { type: "SandboxFailed", issue: n });
         failedAttempts[n] = attempts + 1;
         for (const action of failActions) {
@@ -802,6 +815,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
           issues: ready,
           prs: [...allPrs, openedPr],
           inFlight,
+          inFlightReview,
           policy,
         };
         const finishActions = reduce(finishState, { type: "SandboxFinished", issue: n, pr: openedPr });
@@ -866,13 +880,12 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     return Effect.gen(function* () {
       console.log(`${prefix} opening revert PR on branch ${branch} for factory commit ${sha.slice(0, 7)}`);
 
-      // Ensure origin/<base> is current before branching.
-      yield* refreshBaseEffect(base, gitGuard.run).pipe(
-        Effect.tapError((e) => Effect.sync(() => console.warn(`${prefix} refreshBase failed:`, causeOf(e)))),
-        Effect.ignore,
+      // Ensure origin/<base> is current before branching; nothing else may move HEAD in between.
+      const outcome = yield* gitGuard.exclusive(
+        refreshBaseEffect(base, gitGuard.run).pipe(
+          Effect.andThen(revertAndPush(gitGuard.run, base, sha, issueId)),
+        ),
       );
-
-      const outcome = yield* revertAndPush(gitGuard.run, base, sha, issueId);
       if (outcome === "conflict") {
         console.warn(`${prefix} git revert conflicted: not a pure inverse, leaving the revert for a human`);
         return;
@@ -1009,16 +1022,20 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
 
     // Open factory PRs come first: finish what is started before starting more.
     // Skip when quota is active to avoid kicking off reviews that will fail.
+    // Pipeline steps use inFlightReview (review cap), not inFlight (impl cap),
+    // so the two pools are independent. An issue already implementing (inFlight)
+    // cannot also be reviewed: skip it (AC-3).
     if (pipelineOn && !isQuotaActive) {
       for (const open of allPrs.filter((pr) => !pr.merged)) {
-        if (inFlight.length >= policy.concurrency) break;
+        if (inFlightReview.length >= policy.concurrency.review) break;
         const n = open.issue;
-        if (inFlight.includes(n)) continue;
+        if (inFlightReview.includes(n)) continue;
+        if (inFlight.includes(n)) continue; // AC-3: never implement and review simultaneously
         const work = yield* pipeline.scan(n);
         if (!work) continue;
-        inFlight.push(n);
+        inFlightReview.push(n);
         const step = pipeline.run(work).pipe(
-          Effect.ensuring(Effect.sync(() => { inFlight.splice(inFlight.indexOf(n), 1); })),
+          Effect.ensuring(Effect.sync(() => { inFlightReview.splice(inFlightReview.indexOf(n), 1); })),
         );
         track(yield* Effect.forkChild(step));
       }
@@ -1028,6 +1045,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       issues: ready,
       prs: allPrs,
       inFlight,
+      inFlightReview,
       policy,
       paused: paused || isQuotaActive,
     };
@@ -1076,7 +1094,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     for (const start of starts) {
       const n = start.issueId;
       inFlight.push(n);
-      console.log(`[${mode}] #${n} starting (${inFlight.length}/${policy.concurrency} slots in use)`);
+      console.log(`[${mode}] #${n} starting (${inFlight.length}/${policy.concurrency.implement} slots in use)`);
       track(yield* Effect.forkChild(handleIssue(n, { ready, allPrs })));
     }
 
@@ -1162,8 +1180,9 @@ export const fixupIssue = (
 ): Effect.Effect<FixupResult> => {
   const { issues, base, mode, gitGuard, knownSecrets, sleep } = deps;
   return Effect.gen(function* () {
-    yield* refreshBaseEffect(base, gitGuard.run);
-    yield* syncAgentBranchEffect(n, gitGuard.run);
+    yield* gitGuard.exclusive(
+      refreshBaseEffect(base, gitGuard.run).pipe(Effect.andThen(syncAgentBranchEffect(n, gitGuard.run))),
+    );
     const issue = yield* issues.get(n);
     const runner = yield* deps.runner;
     const outcome = yield* runner.runIssue(issue, brief);
@@ -1248,12 +1267,12 @@ export const processIssue = (
     // current origin/<base>, not a stale local HEAD that would conflict at merge
     // time (#28). Runs before resetAgentBranch so the recreated branch is based
     // on fresh origin.
-    yield* refreshBaseEffect(base, gitGuard.run);
-
     // Delete any stale agent/issue-N branch (local + remote) left by a prior
     // failed/partial run, so sandcastle branches from the current base instead
     // of reusing a stale ref that would conflict at merge time (#23).
-    yield* resetAgentBranchEffect(n, gitGuard.run);
+    yield* gitGuard.exclusive(
+      refreshBaseEffect(base, gitGuard.run).pipe(Effect.andThen(resetAgentBranchEffect(n, gitGuard.run))),
+    );
 
     const outcome = yield* runner.runIssue(issue);
     console.log(

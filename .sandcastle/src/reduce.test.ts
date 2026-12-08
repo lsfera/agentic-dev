@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { reduce, READY_LABEL, IN_PROGRESS_LABEL, IN_REVIEW_LABEL, reviewVerdict, reconcileFromLabels, type State, type CiStatus, type Pr, type ReviewOutput } from "./reduce.ts";
 import { parseBlockedBy, formatReviewAsComment } from "./issue-source.ts";
-import { sweepOrphanedSandboxes, ensureSandboxNetwork, parseConcurrency, resetAgentBranch, refreshBase, validateSignature, classifyDelivery, parseSmeeEvent, shouldProcessDelivery, parseOrchEnv, resolveCredentials, resolveRunMode, resolveDockerHost } from "./main.ts";
+import { sweepOrphanedSandboxes, ensureSandboxNetwork, parseConcurrency, parseReviewConcurrency, resetAgentBranch, refreshBase, validateSignature, classifyDelivery, parseSmeeEvent, shouldProcessDelivery, parseOrchEnv, resolveCredentials, resolveRunMode, resolveDockerHost } from "./main.ts";
 import { createHmac } from "node:crypto";
 import { SANDBOX_LABEL, PROJECT_LABEL_KEY, deriveProject } from "./sandbox-runner.ts";
 
@@ -18,7 +18,7 @@ const base = (over: Partial<State> = {}): State => ({
   issues: [],
   prs: [],
   inFlight: [],
-  policy: { concurrency: 1, mode: "afk" },
+  policy: { concurrency: { implement: 1, review: 1 }, mode: "afk" },
   ...over,
 });
 
@@ -250,14 +250,14 @@ test("PrMerged unblocks all fully-resolved dependents in one call", () => {
 
 test("PrMerged with rag=true in policy → emits Reindex action", () => {
   const mergedPr = { issue: 1, ciStatus: "success" as CiStatus, merged: true };
-  const state = base({ policy: { concurrency: 1, mode: "afk", rag: true } });
+  const state = base({ policy: { concurrency: { implement: 1, review: 1 }, mode: "afk", rag: true } });
   const actions = reduce(state, { type: "PrMerged", pr: mergedPr });
   assert.ok(actions.some((a) => a.type === "Reindex"), "must emit Reindex when rag=true");
 });
 
 test("PrMerged with rag=false in policy → no Reindex action", () => {
   const mergedPr = { issue: 1, ciStatus: "success" as CiStatus, merged: true };
-  const state = base({ policy: { concurrency: 1, mode: "afk", rag: false } });
+  const state = base({ policy: { concurrency: { implement: 1, review: 1 }, mode: "afk", rag: false } });
   const actions = reduce(state, { type: "PrMerged", pr: mergedPr });
   assert.ok(!actions.some((a) => a.type === "Reindex"), "must not emit Reindex when rag=false");
 });
@@ -273,7 +273,7 @@ test("PrMerged with rag=true emits both Relabel for dependents and Reindex", () 
   const mergedPr = { issue: 1, ciStatus: "success" as CiStatus, merged: true };
   const state = base({
     issues: [{ id: 2, labels: [], blockedBy: [1] }],
-    policy: { concurrency: 1, mode: "afk", rag: true },
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "afk", rag: true },
   });
   const actions = reduce(state, { type: "PrMerged", pr: mergedPr });
   assert.ok(actions.some((a) => a.type === "Relabel"), "must emit Relabel for dependent");
@@ -282,7 +282,7 @@ test("PrMerged with rag=true emits both Relabel for dependents and Reindex", () 
 
 test("PrMerged with rag=true and no dependents → emits only Reindex", () => {
   const mergedPr = { issue: 1, ciStatus: "success" as CiStatus, merged: true };
-  const state = base({ policy: { concurrency: 1, mode: "afk", rag: true } });
+  const state = base({ policy: { concurrency: { implement: 1, review: 1 }, mode: "afk", rag: true } });
   const actions = reduce(state, { type: "PrMerged", pr: mergedPr });
   assert.deepEqual(actions, [{ type: "Reindex" }]);
 });
@@ -294,7 +294,7 @@ test("afk mode + SandboxFinished → label transition in-progress→in-review BE
   // handling awaits the full review inline, so the label actions must come
   // first for agent:in-review to be durable during the review (ADR-0021).
   const pr: Pr = { issue: 1, ciStatus: "pending", merged: false };
-  const state = base({ policy: { concurrency: 1, mode: "afk" } });
+  const state = base({ policy: { concurrency: { implement: 1, review: 1 }, mode: "afk" } });
   assert.deepEqual(reduce(state, { type: "SandboxFinished", issue: 1, pr }), [
     { type: "RemoveLabel", issueId: 1, label: IN_PROGRESS_LABEL },
     { type: "Relabel", issueId: 1, label: IN_REVIEW_LABEL },
@@ -304,7 +304,7 @@ test("afk mode + SandboxFinished → label transition in-progress→in-review BE
 
 test("hitl mode + SandboxFinished → WaitForHuman + removes in-progress label", () => {
   const pr: Pr = { issue: 1, ciStatus: "pending", merged: false };
-  const state = base({ policy: { concurrency: 1, mode: "hitl" } });
+  const state = base({ policy: { concurrency: { implement: 1, review: 1 }, mode: "hitl" } });
   assert.deepEqual(reduce(state, { type: "SandboxFinished", issue: 1, pr }), [
     { type: "WaitForHuman", pr },
     { type: "RemoveLabel", issueId: 1, label: IN_PROGRESS_LABEL },
@@ -313,7 +313,7 @@ test("hitl mode + SandboxFinished → WaitForHuman + removes in-progress label",
 
 test("ReviewFinished pass → EnableAutoMerge + removes in-review label", () => {
   const pr: Pr = { issue: 1, ciStatus: "pending", merged: false };
-  const state = base({ policy: { concurrency: 1, mode: "afk" } });
+  const state = base({ policy: { concurrency: { implement: 1, review: 1 }, mode: "afk" } });
   assert.deepEqual(reduce(state, { type: "ReviewFinished", issue: 1, pr, verdict: "pass" }), [
     { type: "EnableAutoMerge", pr },
     { type: "RemoveLabel", issueId: 1, label: IN_REVIEW_LABEL },
@@ -322,7 +322,7 @@ test("ReviewFinished pass → EnableAutoMerge + removes in-review label", () => 
 
 test("ReviewFinished changes-requested → WaitForHuman + removes in-review label", () => {
   const pr: Pr = { issue: 1, ciStatus: "pending", merged: false };
-  const state = base({ policy: { concurrency: 1, mode: "afk" } });
+  const state = base({ policy: { concurrency: { implement: 1, review: 1 }, mode: "afk" } });
   assert.deepEqual(
     reduce(state, { type: "ReviewFinished", issue: 1, pr, verdict: "changes-requested" }),
     [
@@ -336,7 +336,7 @@ test("onTick does not Stop while a PR is awaiting/under review (open, non-confli
   const state = base({
     issues: [],
     prs: [{ issue: 1, ciStatus: "pending", merged: false }],
-    policy: { concurrency: 1, mode: "afk" },
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "afk" },
   });
   const actions = reduce(state, { type: "Tick" });
   assert.ok(!actions.some((a) => a.type === "Stop"), "open PR under review keeps loop alive");
@@ -378,7 +378,7 @@ test("afk mode + Tick with open PR and nothing else ready → no Stop (waiting f
   const state = base({
     issues: [{ id: 1, labels: [], blockedBy: [] }],
     prs: [{ issue: 1, ciStatus: "pending", merged: false }],
-    policy: { concurrency: 1, mode: "afk" },
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "afk" },
   });
   const actions = reduce(state, { type: "Tick" });
   assert.ok(!actions.some((a) => a.type === "Stop"), "should not Stop while PR is pending auto-merge");
@@ -388,7 +388,7 @@ test("Tick with pending CI on open PR does not emit EnableAutoMerge", () => {
   const state = base({
     issues: [{ id: 1, labels: [], blockedBy: [] }],
     prs: [{ issue: 1, ciStatus: "pending", merged: false }],
-    policy: { concurrency: 1, mode: "afk" },
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "afk" },
   });
   const actions = reduce(state, { type: "Tick" });
   assert.ok(!actions.some((a) => a.type === "EnableAutoMerge"), "Tick should not emit EnableAutoMerge");
@@ -398,7 +398,7 @@ test("hitl mode + Tick with open PR and nothing else ready → no Stop (waiting 
   const state = base({
     issues: [{ id: 1, labels: [], blockedBy: [] }],
     prs: [{ issue: 1, ciStatus: "pending", merged: false }],
-    policy: { concurrency: 1, mode: "hitl" },
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "hitl" },
   });
   const actions = reduce(state, { type: "Tick" });
   assert.ok(!actions.some((a) => a.type === "Stop"), "should not Stop while PR awaits human review");
@@ -414,7 +414,7 @@ test("hitl mode + closed-unmerged PR (PR gone from state) → Stop; dependents r
       { id: 2, labels: [], blockedBy: [1] },
     ],
     prs: [],
-    policy: { concurrency: 1, mode: "hitl" },
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "hitl" },
   });
   assert.deepEqual(reduce(state, { type: "Tick" }), [{ type: "Stop" }]);
 });
@@ -428,7 +428,7 @@ test("concurrency=2 with 2 ready issues -> emits 2 StartSandbox + 2 Relabel(agen
       { id: 1, labels: [READY_LABEL], blockedBy: [] },
       { id: 2, labels: [READY_LABEL], blockedBy: [] },
     ],
-    policy: { concurrency: 2, mode: "afk" },
+    policy: { concurrency: { implement: 2, review: 1 }, mode: "afk" },
   });
   assert.deepEqual(reduce(state, { type: "Tick" }), [
     { type: "StartSandbox", issueId: 1 },
@@ -446,7 +446,7 @@ test("concurrency=N with N ready issues -> emits N StartSandbox", () => {
       labels: [READY_LABEL],
       blockedBy: [],
     })),
-    policy: { concurrency: n, mode: "afk" },
+    policy: { concurrency: { implement: n, review: 1 }, mode: "afk" },
   });
   const actions = reduce(state, { type: "Tick" });
   assert.equal(actions.filter((a) => a.type === "StartSandbox").length, n);
@@ -460,7 +460,7 @@ test("concurrency=2 with 1 in-flight -> only 1 more StartSandbox emitted", () =>
       { id: 3, labels: [READY_LABEL], blockedBy: [] },
     ],
     inFlight: [10],
-    policy: { concurrency: 2, mode: "afk" },
+    policy: { concurrency: { implement: 2, review: 1 }, mode: "afk" },
   });
   const actions = reduce(state, { type: "Tick" });
   const starts = actions.filter((a) => a.type === "StartSandbox");
@@ -475,7 +475,7 @@ test("in-flight count fully saturates cap -> no StartSandbox emitted", () => {
       { id: 4, labels: [READY_LABEL], blockedBy: [] },
     ],
     inFlight: [1, 2],
-    policy: { concurrency: 2, mode: "afk" },
+    policy: { concurrency: { implement: 2, review: 1 }, mode: "afk" },
   });
   const actions = reduce(state, { type: "Tick" });
   assert.ok(!actions.some((a) => a.type === "StartSandbox"), "no slots — cap fully used");
@@ -488,7 +488,7 @@ test("default concurrency is 1: two ready issues -> exactly one StartSandbox + R
       { id: 2, labels: [READY_LABEL], blockedBy: [] },
     ],
   });
-  assert.equal(state.policy.concurrency, 1);
+  assert.equal(state.policy.concurrency.implement, 1);
   assert.deepEqual(reduce(state, { type: "Tick" }), [
     { type: "StartSandbox", issueId: 1 },
     { type: "Relabel", issueId: 1, label: IN_PROGRESS_LABEL },
@@ -685,7 +685,7 @@ test("conflicting PR does not keep loop alive — Stop emitted when nothing else
   const state = base({
     issues: [{ id: 1, labels: [], blockedBy: [] }],
     prs: [{ issue: 1, ciStatus: "conflicting" as CiStatus, merged: false }],
-    policy: { concurrency: 1, mode: "afk" },
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "afk" },
   });
   const actions = reduce(state, { type: "Tick" });
   assert.ok(actions.some((a) => a.type === "Stop"), "conflicting PR must not block Stop");
@@ -698,7 +698,7 @@ test("pending + conflicting PRs: pending keeps loop alive", () => {
       { issue: 1, ciStatus: "conflicting" as CiStatus, merged: false },
       { issue: 2, ciStatus: "pending" as CiStatus, merged: false },
     ],
-    policy: { concurrency: 1, mode: "afk" },
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "afk" },
   });
   const actions = reduce(state, { type: "Tick" });
   assert.ok(!actions.some((a) => a.type === "Stop"), "pending PR keeps loop alive even with a conflicting sibling");
@@ -1039,7 +1039,7 @@ test("resolveRunMode: any truthy value for AGENTIC_IN_CONTAINER → detached", (
 test("SandboxFailed with attempts < maxRetries → RemoveLabel(in-progress) + Relabel(ready-for-agent)", () => {
   const state = base({
     failedAttempts: { 1: 0 },
-    policy: { concurrency: 1, mode: "afk", maxRetries: 2 },
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "afk", maxRetries: 2 },
   });
   assert.deepEqual(reduce(state, { type: "SandboxFailed", issue: 1 }), [
     { type: "RemoveLabel", issueId: 1, label: IN_PROGRESS_LABEL },
@@ -1050,7 +1050,7 @@ test("SandboxFailed with attempts < maxRetries → RemoveLabel(in-progress) + Re
 test("SandboxFailed one attempt before cap also re-queues", () => {
   const state = base({
     failedAttempts: { 1: 1 },
-    policy: { concurrency: 1, mode: "afk", maxRetries: 2 },
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "afk", maxRetries: 2 },
   });
   assert.deepEqual(reduce(state, { type: "SandboxFailed", issue: 1 }), [
     { type: "RemoveLabel", issueId: 1, label: IN_PROGRESS_LABEL },
@@ -1061,7 +1061,7 @@ test("SandboxFailed one attempt before cap also re-queues", () => {
 test("SandboxFailed at the cap → Comment, no Relabel (no infinite loop)", () => {
   const state = base({
     failedAttempts: { 1: 2 },
-    policy: { concurrency: 1, mode: "afk", maxRetries: 2 },
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "afk", maxRetries: 2 },
   });
   const actions = reduce(state, { type: "SandboxFailed", issue: 1 });
   assert.ok(!actions.some((a) => a.type === "Relabel"), "must not re-queue at the cap — no infinite loop");
@@ -1093,7 +1093,7 @@ test("after SandboxFailed Relabel, re-labelled issue is picked up by next Tick",
 test("SandboxFailed applies in hitl mode too (afk/hitl-agnostic)", () => {
   const state = base({
     failedAttempts: { 5: 0 },
-    policy: { concurrency: 1, mode: "hitl", maxRetries: 2 },
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "hitl", maxRetries: 2 },
   });
   assert.deepEqual(reduce(state, { type: "SandboxFailed", issue: 5 }), [
     { type: "RemoveLabel", issueId: 5, label: IN_PROGRESS_LABEL },
@@ -1246,4 +1246,111 @@ test("formatReviewAsComment: the model's text cannot carry a hidden marker", () 
   const marker = "<!-- agentic:pipeline -->";
   const rendered = formatReviewAsComment({ verdict: "changes-requested", summary: marker, comments: [{ path: marker, line: 1, body: marker }] });
   assert.ok(!rendered.includes("<!--"), rendered);
+});
+
+// ─── Separate implementation / review concurrency (#290) ─────────────────────
+
+test("inFlightReview keeps the loop alive when no implementations are in flight", () => {
+  const state = base({
+    issues: [],
+    prs: [],
+    inFlight: [],
+    inFlightReview: [5],
+  });
+  const actions = reduce(state, { type: "Tick" });
+  assert.ok(!actions.some((a) => a.type === "Stop"), "in-flight review must keep loop alive");
+});
+
+test("inFlightReview=[] and inFlight=[] with no pending work → Stop", () => {
+  const state = base({
+    issues: [],
+    prs: [],
+    inFlight: [],
+    inFlightReview: [],
+  });
+  assert.deepEqual(reduce(state, { type: "Tick" }), [{ type: "Stop" }]);
+});
+
+test("inFlightReview absent (undefined) with nothing else → Stop (backward compat)", () => {
+  const state = base({ issues: [], prs: [], inFlight: [] });
+  assert.deepEqual(reduce(state, { type: "Tick" }), [{ type: "Stop" }]);
+});
+
+test("implement cap does not count inFlightReview — a review in flight does not block a new impl", () => {
+  const state = base({
+    issues: [{ id: 1, labels: [READY_LABEL], blockedBy: [] }],
+    inFlight: [],
+    inFlightReview: [99],
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "afk" },
+  });
+  const actions = reduce(state, { type: "Tick" });
+  assert.ok(actions.some((a) => a.type === "StartSandbox" && (a as { issueId: number }).issueId === 1),
+    "review in flight must not block an implementation slot");
+});
+
+test("implement cap only counts inFlight — full inFlight blocks new impls regardless of inFlightReview", () => {
+  const state = base({
+    issues: [{ id: 3, labels: [READY_LABEL], blockedBy: [] }],
+    inFlight: [1, 2],
+    inFlightReview: [],
+    policy: { concurrency: { implement: 2, review: 1 }, mode: "afk" },
+  });
+  const actions = reduce(state, { type: "Tick" });
+  assert.ok(!actions.some((a) => a.type === "StartSandbox"), "full impl cap blocks new impls");
+});
+
+test("both inFlight and inFlightReview in flight: loop stays alive, correct cap used", () => {
+  const state = base({
+    issues: [{ id: 3, labels: [READY_LABEL], blockedBy: [] }],
+    inFlight: [1],
+    inFlightReview: [2],
+    policy: { concurrency: { implement: 1, review: 1 }, mode: "afk" },
+  });
+  const actions = reduce(state, { type: "Tick" });
+  assert.ok(!actions.some((a) => a.type === "Stop"), "work in flight keeps loop alive");
+  assert.ok(!actions.some((a) => a.type === "StartSandbox"), "impl cap (1) already full");
+});
+
+test("paused=true with inFlightReview → empty (reviews finish, no new claims)", () => {
+  const state = base({
+    issues: [{ id: 1, labels: [READY_LABEL], blockedBy: [] }],
+    inFlight: [],
+    inFlightReview: [2],
+    paused: true,
+  });
+  assert.deepEqual(reduce(state, { type: "Tick" }), [], "paused with review in flight → keep waiting");
+});
+
+// ─── parseReviewConcurrency ───────────────────────────────────────────────────
+
+test("parseReviewConcurrency: defaults to 1 when AGENTIC_REVIEW_CONCURRENCY is not set", () => {
+  const saved = process.env.AGENTIC_REVIEW_CONCURRENCY;
+  delete process.env.AGENTIC_REVIEW_CONCURRENCY;
+  try {
+    assert.equal(parseReviewConcurrency(), 1);
+  } finally {
+    if (saved !== undefined) process.env.AGENTIC_REVIEW_CONCURRENCY = saved;
+  }
+});
+
+test("parseReviewConcurrency: reads AGENTIC_REVIEW_CONCURRENCY=3", () => {
+  const saved = process.env.AGENTIC_REVIEW_CONCURRENCY;
+  process.env.AGENTIC_REVIEW_CONCURRENCY = "3";
+  try {
+    assert.equal(parseReviewConcurrency(), 3);
+  } finally {
+    if (saved !== undefined) process.env.AGENTIC_REVIEW_CONCURRENCY = saved;
+    else delete process.env.AGENTIC_REVIEW_CONCURRENCY;
+  }
+});
+
+test("parseReviewConcurrency: invalid value falls back to 1", () => {
+  const saved = process.env.AGENTIC_REVIEW_CONCURRENCY;
+  process.env.AGENTIC_REVIEW_CONCURRENCY = "bad";
+  try {
+    assert.equal(parseReviewConcurrency(), 1);
+  } finally {
+    if (saved !== undefined) process.env.AGENTIC_REVIEW_CONCURRENCY = saved;
+    else delete process.env.AGENTIC_REVIEW_CONCURRENCY;
+  }
 });

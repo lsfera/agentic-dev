@@ -344,3 +344,23 @@ test("ensureAuth succeeds when a token can be minted, and is a no-op without aut
   assert.equal(n, 1);
   await createGitGuard({ repoRoot: "/r", trustedUrl: "u", exec }).ensureAuth();
 });
+
+test("exclusive: a failed sequence releases the checkout for the next one", async () => {
+  const guard = createGitGuard({ repoRoot: "/r", trustedUrl: "u" });
+  await assert.rejects(Effect.runPromise(guard.exclusive(Effect.fail(new Error("fetch failed")))));
+  assert.equal(await Effect.runPromise(guard.exclusive(Effect.succeed("ran")).pipe(Effect.timeout(2_000))), "ran");
+});
+
+test("exclusive: sequences never interleave", async () => {
+  const guard = createGitGuard({ repoRoot: "/r", trustedUrl: "u" });
+  const log: string[] = [];
+  const step = (name: string) =>
+    guard.exclusive(
+      Effect.sync(() => log.push(`${name} start`)).pipe(
+        Effect.andThen(Effect.sleep(20)),
+        Effect.andThen(Effect.sync(() => log.push(`${name} end`))),
+      ),
+    );
+  await Effect.runPromise(Effect.all([step("a"), step("b")], { concurrency: 2 }));
+  assert.deepEqual(log, ["a start", "a end", "b start", "b end"]);
+});

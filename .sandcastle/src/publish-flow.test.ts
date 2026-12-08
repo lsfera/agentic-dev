@@ -274,3 +274,28 @@ test("a fix-up that fails for another reason is still failed", () =>
     assert.ok(result.result === "failed", result.result);
     assert.match(result.reason, /no such image/);
   }));
+
+test("a fix-up whose branch sync fails does not block the next one", () =>
+  inWorld({ commit: "fix" }, async (w) => {
+    const fixup = () =>
+      Effect.runPromise(fixupIssue(7, "CI failed", {
+        issues: w.issues, runner: Effect.succeed(w.runner), base: "main", mode: "afk",
+        gitGuard: w.gitGuard, knownSecrets: [], sleep: noSleep,
+      }).pipe(Effect.timeout(20_000)));
+    // No branch on the remote yet: the sync fails.
+    assert.equal((await fixup()).result, "failed");
+    w.git("push", "-q", "origin", `main:refs/heads/${BRANCH}`);
+    assert.equal((await fixup()).result, "pushed");
+  }));
+
+test("an implementation waits for another sequence to leave the checkout", () =>
+  inWorld({}, async (w) => {
+    let release!: () => void;
+    const held = Effect.runPromise(w.gitGuard.exclusive(Effect.promise(() => new Promise<void>((r) => { release = r; }))));
+    const running = implement(w);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(w.calls.sandbox, 0, "the sandbox must not start while the checkout is taken");
+    release();
+    await Promise.all([held, running]);
+    assert.equal(w.calls.sandbox, 1);
+  }));
