@@ -35,4 +35,6 @@ because auto-merge then waits for a person.
   long is over the file limit anyway.
 - The cap counts merges that have landed, so auto-merges enabled in the same minute can
   overshoot it by the concurrency.
-- The reviewer App's installation is not yet checked at startup.
+- With `AGENTIC_PIPELINE=1`, the reviewer App's installation is checked at startup and any problems are
+  logged as warnings. Startup is not refused — the pipeline falls back to plain PR comments if the
+  reviewer App is unset or broken (#289).

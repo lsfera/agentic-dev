@@ -75,7 +75,8 @@ import { checkBranchProtection, checkHeadroom, checkReviewRequirements, protecti
 import { sweepReviewSnapshots } from "./review-snapshot.ts";
 import { parseSandboxLimits } from "./sandbox-limits.ts";
 import { createGitGuard, readOriginUrl, resolveTrustedRemoteUrl, type GitGuard } from "./git-guard.ts";
-import { TokenMintError, createInstallationTokenProvider, gitAuthEnv, parseAppConfig, repoFromUrl, toHttpsUrl, tokenFailedComment } from "./github-app.ts";
+import { TokenMintError, createInstallationTokenProvider, gitAuthEnv, parseAppConfig, parseReviewerAppConfig, repoFromUrl, toHttpsUrl, tokenFailedComment } from "./github-app.ts";
+import { checkApp } from "./github-apps-check.ts";
 import { knownSecretsFromEnv, pushUnlessSecrets, sanitizeReviewOutput } from "./secret-guard.ts";
 import type { KnownSecret } from "./secret-scan.ts";
 import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency, parseDailyCap } from "./env.ts";
@@ -168,6 +169,38 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   );
   console.log(`[${mode}] pushing to ${gitGuard.trustedUrl} with a GitHub App token`);
 
+  // Reviewer App (#289): post formal PR reviews as the reviewer App so GitHub
+  // allows REQUEST_CHANGES / APPROVE instead of falling back to a plain comment.
+  // Optional — startup is never refused if the reviewer App is unset or broken.
+  const reviewerAppConfig = yield* Effect.promise(() =>
+    parseReviewerAppConfig(process.env, repoSlug, (p) => readFile(isAbsolute(p) ? p : join(repoRoot, p), "utf8")),
+  );
+  const reviewerTokens = reviewerAppConfig.ok
+    ? createInstallationTokenProvider({ config: reviewerAppConfig.config, apiUrl: process.env.GITHUB_API_URL || undefined })
+    : undefined;
+  if (reviewerAppConfig.ok) {
+    console.log(`[${mode}] reviewer App configured — reviews will be posted as the reviewer App`);
+  } else {
+    console.warn(`[${mode}] reviewer App not configured: ${reviewerAppConfig.error} — reviews will fall back to plain PR comments`);
+  }
+
+  // With AGENTIC_PIPELINE=1, verify the reviewer App at startup. Problems are
+  // warnings only — startup is never refused for reviewer App issues (#289 AC-4).
+  if (process.env.AGENTIC_PIPELINE === "1") {
+    const reviewerCheck = yield* Effect.promise(() =>
+      checkApp({
+        role: "reviewer",
+        repo: repoSlug,
+        env: process.env,
+        readFile: (p) => readFile(isAbsolute(p) ? p : join(repoRoot, p), "utf8"),
+        apiUrl: process.env.GITHUB_API_URL || undefined,
+      }),
+    );
+    for (const problem of reviewerCheck.problems) {
+      console.warn(`[${mode}] reviewer App: ${problem}`);
+    }
+  }
+
   // Review snapshots (#172) left over from a crashed or interrupted review.
   yield* Effect.promise(() => sweepReviewSnapshots(repoRoot));
 
@@ -221,7 +254,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   const networkReady = yield* ensureSandboxNetworkEffect();
   const network = networkReady ? SANDBOX_NETWORK : undefined;
 
-  const issues = new IssueSource(repo);
+  const issues = new IssueSource(repo, { reviewerTokenProvider: reviewerTokens, fetchApiRepo: repoSlug, apiUrl: process.env.GITHUB_API_URL || undefined });
   const tier = (process.env.AGENTIC_TIER ?? "claude") as "claude" | "local";
   const containerUid = process.env.SANDCASTLE_CONTAINER_UID
     ? Number(process.env.SANDCASTLE_CONTAINER_UID)

@@ -79,6 +79,32 @@ export async function parseAppConfig(
   return { ok: true, config: { appId: appId!, privateKey, repo } };
 }
 
+/**
+ * Read GITHUB_REVIEWER_APP_ID and the private key (GITHUB_REVIEWER_APP_PRIVATE_KEY_PATH).
+ * Returns ok:false with an error string when either is missing or unreadable — the caller
+ * treats this as "no reviewer App configured" and falls back to plain PR comments.
+ */
+export async function parseReviewerAppConfig(
+  env: Record<string, string | undefined>,
+  repo: string,
+  readFile: (path: string) => Promise<string>,
+): Promise<ParsedAppConfig> {
+  const appId = env.GITHUB_REVIEWER_APP_ID?.trim();
+  const keyPath = env.GITHUB_REVIEWER_APP_PRIVATE_KEY_PATH?.trim();
+  const missing = [!appId && "GITHUB_REVIEWER_APP_ID", !keyPath && "GITHUB_REVIEWER_APP_PRIVATE_KEY_PATH"].filter(Boolean);
+  if (missing.length) return { ok: false, error: `${missing.join(" and ")} not set (reviewer GitHub App)` };
+  let privateKey: string;
+  try {
+    privateKey = await readFile(keyPath!);
+  } catch {
+    return { ok: false, error: `cannot read the reviewer App private key at ${keyPath} (GITHUB_REVIEWER_APP_PRIVATE_KEY_PATH)` };
+  }
+  if (!/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(privateKey)) {
+    return { ok: false, error: `${keyPath} is not a PEM private key` };
+  }
+  return { ok: true, config: { appId: appId!, privateKey, repo } };
+}
+
 const b64url = (v: string | Buffer) => Buffer.from(v).toString("base64url");
 
 /** RS256 App JWT. `iat` is backdated 60 s for clock skew; lifetime is 9 minutes (GitHub's max is 10). */

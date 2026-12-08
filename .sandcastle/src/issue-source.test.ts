@@ -310,3 +310,113 @@ test("getMainBranchStatus: a human's commit is not a factory commit", async () =
   assert.equal(s.factoryIssueId, null);
   assert.equal(s.ciStatus, "success");
 });
+
+// ─── postPrReview with reviewer App token (#289) ─────────────────────────────
+
+/** Fake fetch for reviewer-token tests. */
+function fakeFetch(responses: Array<{ ok: boolean; status: number }>) {
+  const calls: { url: string; method?: string; headers?: Record<string, string>; body?: string }[] = [];
+  let i = 0;
+  const f = async (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+    calls.push({ url, ...init });
+    const res = responses[i++] ?? { ok: false, status: 500 };
+    return { ok: res.ok, status: res.status, json: async () => ({}) };
+  };
+  return { f, calls };
+}
+
+/** Install fake gh that returns PR info and records issue comments. */
+function fakeGhForReviewerToken(commentLog: string) {
+  writeFileSync(
+    join(dir, "gh"),
+    `#!/bin/sh
+case "$*" in
+  *"pr view"*) echo '{"number":40,"headRefOid":"abc123"}' ;;
+  *"issue comment"*) echo "commented" >> '${commentLog}'; echo '{}' ;;
+  *) echo '{}' ;;
+esac
+`,
+  );
+  chmodSync(join(dir, "gh"), 0o755);
+}
+
+test("postPrReview with reviewer token: REQUEST_CHANGES for changes-requested verdict", async () => {
+  const ff = fakeFetch([{ ok: true, status: 200 }]);
+  const commentLog = join(dir, "reviewer-token-rfc.log");
+  fakeGhForReviewerToken(commentLog);
+  const src = new IssueSource("o/r", {
+    fetch: ff.f,
+    reviewerTokenProvider: { get: async () => "ghs_reviewer_token" },
+    fetchApiRepo: "o/r",
+  });
+  await run(src.postPrReview(7, { verdict: "changes-requested", summary: "needs work", comments: [] }));
+  assert.equal(ff.calls.length, 1, "one fetch call for inline review");
+  assert.match(ff.calls[0].url, /repos\/o\/r\/pulls\/40\/reviews/);
+  assert.equal(ff.calls[0].headers?.authorization, "Bearer ghs_reviewer_token");
+  const body = JSON.parse(ff.calls[0].body ?? "{}");
+  assert.equal(body.event, "REQUEST_CHANGES");
+  assert.equal(body.body, "needs work");
+});
+
+test("postPrReview with reviewer token: APPROVE for pass verdict", async () => {
+  const ff = fakeFetch([{ ok: true, status: 200 }]);
+  const commentLog = join(dir, "reviewer-token-approve.log");
+  fakeGhForReviewerToken(commentLog);
+  const src = new IssueSource("o/r", {
+    fetch: ff.f,
+    reviewerTokenProvider: { get: async () => "ghs_reviewer_token" },
+    fetchApiRepo: "o/r",
+  });
+  await run(src.postPrReview(7, { verdict: "pass", summary: "looks good", comments: [] }));
+  assert.equal(ff.calls.length, 1);
+  const body = JSON.parse(ff.calls[0].body ?? "{}");
+  assert.equal(body.event, "APPROVE");
+  assert.equal(body.body, "looks good");
+});
+
+test("postPrReview with reviewer token: retries body-only when inline fails (non-200)", async () => {
+  const ff = fakeFetch([{ ok: false, status: 422 }, { ok: true, status: 200 }]);
+  const commentLog = join(dir, "reviewer-token-retry.log");
+  fakeGhForReviewerToken(commentLog);
+  const src = new IssueSource("o/r", {
+    fetch: ff.f,
+    reviewerTokenProvider: { get: async () => "ghs_reviewer_token" },
+    fetchApiRepo: "o/r",
+  });
+  await run(src.postPrReview(7, { verdict: "changes-requested", summary: "s", comments: [{ path: "a.ts", line: 1, body: "fix" }] }));
+  assert.equal(ff.calls.length, 2, "retried without inline comments");
+  const b1 = JSON.parse(ff.calls[0].body ?? "{}");
+  assert.ok(b1.comments.length > 0, "first attempt includes inline comments");
+  const b2 = JSON.parse(ff.calls[1].body ?? "{}");
+  assert.deepEqual(b2.comments, [], "retry has no inline comments");
+});
+
+test("postPrReview with reviewer token: falls back to plain comment when all fetch attempts fail", async () => {
+  const ff = fakeFetch([{ ok: false, status: 500 }, { ok: false, status: 500 }]);
+  const commentLog = join(dir, "reviewer-token-fallback.log");
+  writeFileSync(commentLog, "");
+  fakeGhForReviewerToken(commentLog);
+  const src = new IssueSource("o/r", {
+    fetch: ff.f,
+    reviewerTokenProvider: { get: async () => "ghs_reviewer_token" },
+    fetchApiRepo: "o/r",
+  });
+  await run(src.postPrReview(7, { verdict: "changes-requested", summary: "s", comments: [] }));
+  assert.equal(ff.calls.length, 2, "tried inline and body-only");
+  assert.match(readFileSync(commentLog, "utf8"), /commented/, "fell back to plain issue comment");
+});
+
+test("postPrReview with reviewer token: falls back to plain comment when token mint fails", async () => {
+  const ff = fakeFetch([]);
+  const commentLog = join(dir, "reviewer-token-mintfail.log");
+  writeFileSync(commentLog, "");
+  fakeGhForReviewerToken(commentLog);
+  const src = new IssueSource("o/r", {
+    fetch: ff.f,
+    reviewerTokenProvider: { get: async () => { throw new Error("token mint failed"); } },
+    fetchApiRepo: "o/r",
+  });
+  await run(src.postPrReview(7, { verdict: "changes-requested", summary: "s", comments: [] }));
+  assert.equal(ff.calls.length, 0, "no fetch attempt when token mint fails");
+  assert.match(readFileSync(commentLog, "utf8"), /commented/, "fell back to plain issue comment");
+});
