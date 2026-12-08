@@ -13,6 +13,7 @@ import { fixupIssue, processIssue, workflowPermissionComment, WORKFLOW_PERMISSIO
 import { resetAgentBranchEffect, syncAgentBranchEffect, type GitRun } from "./infra.ts";
 import { createGitGuard, type GitGuard } from "./git-guard.ts";
 import { TokenMintError, tokenFailedComment } from "./github-app.ts";
+import { SandboxError } from "./errors.ts";
 import { IssueSource } from "./issue-source.ts";
 import type { SandboxRunner } from "./sandbox-runner.ts";
 
@@ -247,4 +248,29 @@ test("a fix-up push that keeps failing does not lose the fix-up commits", () =>
     assert.equal(w.git("log", "-1", "--format=%s", rescue!), "fix");
     assert.ok(w.comments().includes(rescue!));
     assert.match(w.comments(), /next fix-up starts from the PR branch/);
+  }));
+
+/** A fix-up whose sandbox run fails with `message`, as SandboxRunner reports it. */
+const fixupThatThrows = (w: World, message: string) =>
+  Effect.runPromise(fixupIssue(7, "CI failed", {
+    issues: w.issues,
+    runner: Effect.succeed({ runIssue: () => Effect.fail(new SandboxError({ op: "run", cause: new Error(message) })) }),
+    base: "main", mode: "afk", gitGuard: w.gitGuard, knownSecrets: [], sleep: noSleep,
+  }));
+
+test("a fix-up that hits a usage limit is deferred until the reset, not failed", () =>
+  inWorld({}, async (w) => {
+    w.git("push", "-q", "origin", `main:refs/heads/${BRANCH}`);
+    const result = await fixupThatThrows(w, "claude-code exited with code 1:\nYou've hit your session limit · resets 12:20pm (UTC)");
+    assert.ok(result.result === "deferred", result.result);
+    assert.equal(result.resetAt?.toISOString().slice(11, 16), "12:20");
+    assert.equal(w.calls.push, 0);
+  }));
+
+test("a fix-up that fails for another reason is still failed", () =>
+  inWorld({}, async (w) => {
+    w.git("push", "-q", "origin", `main:refs/heads/${BRANCH}`);
+    const result = await fixupThatThrows(w, "docker: no such image");
+    assert.ok(result.result === "failed", result.result);
+    assert.match(result.reason, /no such image/);
   }));
