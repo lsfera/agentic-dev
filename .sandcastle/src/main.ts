@@ -75,7 +75,8 @@ import { checkBranchProtection, checkHeadroom, checkReviewRequirements, protecti
 import { sweepReviewSnapshots } from "./review-snapshot.ts";
 import { parseSandboxLimits } from "./sandbox-limits.ts";
 import { createGitGuard, readOriginUrl, resolveTrustedRemoteUrl, type GitGuard } from "./git-guard.ts";
-import { TokenMintError, createInstallationTokenProvider, gitAuthEnv, parseAppConfig, repoFromUrl, toHttpsUrl, tokenFailedComment } from "./github-app.ts";
+import { TokenMintError, createInstallationTokenProvider, gitAuthEnv, parseAppConfig, parseReviewerAppConfig, repoFromUrl, toHttpsUrl, tokenFailedComment } from "./github-app.ts";
+import { checkApp } from "./github-apps-check.ts";
 import { knownSecretsFromEnv, pushUnlessSecrets, sanitizeReviewOutput } from "./secret-guard.ts";
 import type { KnownSecret } from "./secret-scan.ts";
 import { resolveRunMode, detachAndRelaunch, resolveDockerHost, parseConcurrency, parseDailyCap } from "./env.ts";
@@ -168,6 +169,38 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   );
   console.log(`[${mode}] pushing to ${gitGuard.trustedUrl} with a GitHub App token`);
 
+  // Reviewer App (#289): post formal PR reviews as the reviewer App so GitHub
+  // allows REQUEST_CHANGES / APPROVE instead of falling back to a plain comment.
+  // Optional — startup is never refused if the reviewer App is unset or broken.
+  const reviewerAppConfig = yield* Effect.promise(() =>
+    parseReviewerAppConfig(process.env, repoSlug, (p) => readFile(isAbsolute(p) ? p : join(repoRoot, p), "utf8")),
+  );
+  const reviewerTokens = reviewerAppConfig.ok
+    ? createInstallationTokenProvider({ config: reviewerAppConfig.config, apiUrl: process.env.GITHUB_API_URL || undefined })
+    : undefined;
+  if (reviewerAppConfig.ok) {
+    console.log(`[${mode}] reviewer App configured — reviews will be posted as the reviewer App`);
+  } else {
+    console.warn(`[${mode}] reviewer App not configured: ${reviewerAppConfig.error} — reviews will fall back to plain PR comments`);
+  }
+
+  // With AGENTIC_PIPELINE=1, verify the reviewer App at startup. Problems are
+  // warnings only — startup is never refused for reviewer App issues (#289 AC-4).
+  if (process.env.AGENTIC_PIPELINE === "1") {
+    const reviewerCheck = yield* Effect.promise(() =>
+      checkApp({
+        role: "reviewer",
+        repo: repoSlug,
+        env: process.env,
+        readFile: (p) => readFile(isAbsolute(p) ? p : join(repoRoot, p), "utf8"),
+        apiUrl: process.env.GITHUB_API_URL || undefined,
+      }),
+    );
+    for (const problem of reviewerCheck.problems) {
+      console.warn(`[${mode}] reviewer App: ${problem}`);
+    }
+  }
+
   // Review snapshots (#172) left over from a crashed or interrupted review.
   yield* Effect.promise(() => sweepReviewSnapshots(repoRoot));
 
@@ -221,7 +254,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   const networkReady = yield* ensureSandboxNetworkEffect();
   const network = networkReady ? SANDBOX_NETWORK : undefined;
 
-  const issues = new IssueSource(repo);
+  const issues = new IssueSource(repo, { reviewerTokenProvider: reviewerTokens, fetchApiRepo: repoSlug, apiUrl: process.env.GITHUB_API_URL || undefined });
   const tier = (process.env.AGENTIC_TIER ?? "claude") as "claude" | "local";
   const containerUid = process.env.SANDCASTLE_CONTAINER_UID
     ? Number(process.env.SANDCASTLE_CONTAINER_UID)
@@ -374,6 +407,9 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   const reviewPr = (n: number, logPrefix: string) =>
     Effect.gen(function* () {
       const ghIssue = yield* issues.get(n);
+      // Read before the diff, so an approval can never cover a later commit.
+      // Unknown means no approval, not a failed review.
+      const headSha = yield* issues.prHeadSha(n).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
       const diff = yield* issues.getPrDiff(n);
       const review = yield* reviewer.runReview(
         {
@@ -389,18 +425,18 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
         const deferUntil = review.resetAt ?? new Date(Date.now() + DEFAULT_QUOTA_DEFER_MS);
         if (!quotaUntil || deferUntil > quotaUntil) quotaUntil = deferUntil;
         console.log(`${logPrefix} review quota-limited — deferring (until ${quotaUntil!.toISOString()})`);
-        return { verdict: reviewVerdict(null), output: null as ReviewOutput | null, conclusive: false, deferred: true as const };
+        return { verdict: reviewVerdict(null), output: null as ReviewOutput | null, conclusive: false, deferred: true as const, headSha };
       }
       // The review text is posted to the PR: withhold it if it carries secrets (#183).
       const output = sanitizeReviewOutput(review.output, knownSecrets);
-      if (output === review.output) return { ...review, conclusive: output !== null };
+      if (output === review.output) return { ...review, conclusive: output !== null, headSha };
       console.warn(`${logPrefix} review withheld: it contained secret material`);
-      return { verdict: reviewVerdict(output), output, conclusive: false };
+      return { verdict: reviewVerdict(output), output, conclusive: false, headSha };
     }).pipe(
       Effect.catch((err) =>
         Effect.sync(() => {
           console.warn(`${logPrefix} reviewer failed — defaulting to changes-requested:`, causeOf(err));
-          return { verdict: reviewVerdict(null), output: null as ReviewOutput | null, conclusive: false, deferred: false as const };
+          return { verdict: reviewVerdict(null), output: null as ReviewOutput | null, conclusive: false, deferred: false as const, headSha: undefined };
         }),
       ),
     );
@@ -410,9 +446,13 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     actions: ReturnType<typeof reduce>,
     n: number,
     reviewOutput: ReviewOutput | null,
+    reviewedSha: string | undefined,
     logPrefix: string,
-  ) =>
-    Effect.forEach(
+  ) => {
+    const post = reviewOutput
+      ? issues.postPrReview(n, reviewOutput, reviewedSha).pipe(orLog(`${logPrefix} could not post PR review:`))
+      : Effect.void;
+    return Effect.forEach(
       actions,
       (ra) => {
         switch (ra.type) {
@@ -422,15 +462,12 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
             );
           case "EnableAutoMerge":
             return Effect.sync(() => console.log(`${logPrefix} review passed → enabling auto-merge`)).pipe(
+              Effect.andThen(post),
               Effect.andThen(issues.enableAutoMerge(ra.pr.issue).pipe(orLog(`${logPrefix} could not enable auto-merge:`))),
             );
           case "WaitForHuman":
             return Effect.sync(() => console.log(`${logPrefix} review requested changes → parked for human`)).pipe(
-              Effect.andThen(
-                reviewOutput
-                  ? issues.postPrReview(n, reviewOutput).pipe(orLog(`${logPrefix} could not post PR review:`))
-                  : Effect.void,
-              ),
+              Effect.andThen(post),
             );
           default:
             return Effect.void;
@@ -438,6 +475,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       },
       { discard: true },
     );
+  };
 
   // A fix-up round runs with the RAG gate evaluated just before its sandbox starts (fails open).
   const runFixup = (n: number, brief: string): Effect.Effect<FixupResult> =>
@@ -471,7 +509,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     syncBranch: (n) =>
       refreshBaseEffect(base, gitGuard.run).pipe(Effect.andThen(syncAgentBranchEffect(n, gitGuard.run))),
     review: (n) => reviewPr(n, `[pipeline] #${n}`),
-    postReview: (n, output) => issues.postPrReview(n, output),
+    postReview: (n, output, sha) => issues.postPrReview(n, output, sha),
     mergeFacts: (n, sha) => issues.prMergeFacts(n, sha, base),
     dailyCap: parseDailyCap(process.env.AGENTIC_DAILY_MERGE_CAP),
     enableAutoMerge: (n, sha) => issues.enableAutoMerge(n, sha),
@@ -573,7 +611,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
         const prefix = `[${mode}] boot reconcile: #${n}`;
         console.log(`${prefix} agent:in-review + open PR — re-running AI review`);
         const rereview = Effect.gen(function* () {
-          const { verdict, output, deferred } = yield* reviewPr(n, prefix);
+          const { verdict, output, headSha, deferred } = yield* reviewPr(n, prefix);
           if (deferred) {
             console.log(`${prefix} review quota-limited — deferring`);
             return;
@@ -581,7 +619,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
           console.log(`${prefix} review verdict: ${verdict}`);
           const reconcileState: State = { issues: bootIssues, prs: bootOpenPrs, inFlight, policy };
           const followUps = reduce(reconcileState, { type: "ReviewFinished", issue: n, pr, verdict });
-          yield* applyReviewActions(followUps, n, output, prefix);
+          yield* applyReviewActions(followUps, n, output, headSha, prefix);
         });
         track(yield* Effect.forkChild(rereview));
       }
@@ -781,7 +819,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
           }
           if (action.type === "StartReview") {
             console.log(`${prefix} → running AI review`);
-            const { verdict, output, deferred: reviewDeferred } = yield* reviewPr(n, prefix);
+            const { verdict, output, headSha, deferred: reviewDeferred } = yield* reviewPr(n, prefix);
             if (reviewDeferred) {
               console.log(`${prefix} review quota-limited — deferring (agent:in-review label retained for restart recovery)`);
               continue;
@@ -797,6 +835,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
               reviewActions,
               n,
               output,
+              headSha,
               prefix,
             );
           }

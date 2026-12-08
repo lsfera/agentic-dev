@@ -22,10 +22,13 @@ const exec = promisify(execFile);
  * unavailable (self-review restriction — see postPrReview).
  */
 export function formatReviewAsComment(output: ReviewOutput): string {
-  const header = `**AI review: ${output.verdict}**\n\n${output.summary}`;
+  // The text is the model's and is posted under the orchestrator's identity, whose
+  // PR comments carry its hidden markers: no HTML comment may survive in it.
+  const inert = (text: string) => text.replaceAll("<!--", "&lt;!--");
+  const header = `**AI review: ${output.verdict}**\n\n${inert(output.summary)}`;
   if (output.comments.length === 0) return header;
   const commentsBlock = output.comments
-    .map((c) => `**${c.path}:${c.line}** — ${c.body}`)
+    .map((c) => `**${inert(c.path)}:${c.line}** — ${inert(c.body)}`)
     .join("\n\n");
   return `${header}\n\n---\n${commentsBlock}`;
 }
@@ -48,9 +51,26 @@ export interface GhIssue {
   readonly labels: { name: string }[];
 }
 
+/** `fetch`-compatible signature used for direct GitHub API calls (reviewer token). */
+export type IssueSourceFetch = (
+  url: string,
+  init?: { method?: string; headers?: Record<string, string>; body?: string },
+) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+
+export interface IssueSourceOpts {
+  /** `fetch`-compatible function for direct GitHub API calls. Injectable for tests. */
+  readonly fetch?: IssueSourceFetch;
+  /** Reviewer App token provider. When set, reviews are posted as the reviewer App. */
+  readonly reviewerTokenProvider?: { get(): Promise<string> };
+  /** Repo slug (owner/repo) for fetch-based review posts. Falls back to the `repo` constructor arg. */
+  readonly fetchApiRepo?: string;
+  /** GitHub API base URL for fetch-based calls (default: https://api.github.com). */
+  readonly apiUrl?: string;
+}
+
 export class IssueSource {
   /** @param repo optional "owner/name"; omit to use the cwd repo's origin. */
-  constructor(private readonly repo?: string) {}
+  constructor(private readonly repo?: string, private readonly opts?: IssueSourceOpts) {}
 
   private fullArgs(args: string[]): string[] {
     // `gh api` has no -R flag: its repo goes in the path (apiRepo).
@@ -433,31 +453,46 @@ export class IssueSource {
     );
   }
 
+  /** The head commit of the issue's PR. */
+  prHeadSha(issueId: number): Effect.Effect<string, GhError> {
+    return this.ghJson<{ headRefOid: string }>("prHeadSha", ["pr", "view", `agent/issue-${issueId}`, "--json", "headRefOid"]).pipe(
+      Effect.map((pr) => pr.headRefOid),
+    );
+  }
+
   /**
-   * Post a REQUEST_CHANGES review on the PR for the given issue.
-   * Uses the GitHub API to attach the structured verdict + filtered inline comments.
-   * Best-effort, two-stage fallback:
-   *   1. inline comments may fail when lines are no longer in the diff — retry
-   *      as a plain top-level review (no inline comments).
-   *   2. GitHub rejects REQUEST_CHANGES reviews from a PR's OWN AUTHOR
-   *      ("Review Can not request changes on your own pull request", HTTP 422)
-   *      — the normal case here, since this orchestrator's GH_TOKEN both opens
-   *      the PR and posts its AI review. A plain PR comment carries the same
-   *      feedback without that restriction, so it is the final fallback rather
-   *      than letting the verdict go unposted (confirmed live: both the inline
-   *      and body-only review attempts hit the identical 422 in that case).
+   * Post an AI review on the PR for the given issue.
+   *
+   * When the reviewer App is configured (`opts.reviewerTokenProvider`), the review
+   * is posted as the reviewer App via direct fetch — avoiding the self-review 422
+   * that the orchestrator's own GH_TOKEN hits (which authored the PR). The event
+   * is APPROVE for a passing verdict and REQUEST_CHANGES for changes-requested,
+   * so the reviewer App's own earlier request for changes is replaced by an APPROVE.
+   *
+   * A passing verdict is posted only as the reviewer App, and only while the PR is
+   * still at `reviewedSha`: a commit nobody reviewed is never approved.
+   *
+   * Without a reviewer App token, falls back to the existing gh-api path with a
+   * two-stage fallback: inline → body-only → plain PR comment.
    */
-  postPrReview(issueId: number, output: ReviewOutput): Effect.Effect<void, GhError> {
+  postPrReview(issueId: number, output: ReviewOutput, reviewedSha?: string): Effect.Effect<void, GhError> {
     const self = this;
     return Effect.gen(function* () {
+      const passed = output.verdict === "pass";
+      if (passed && !self.opts?.reviewerTokenProvider) return;
       const prInfo = yield* self.ghJson<{ number: number; headRefOid: string }>("postPrReview", [
         "pr", "view", `agent/issue-${issueId}`,
         "--json", "number,headRefOid",
       ]);
 
+      if (passed && prInfo.headRefOid !== reviewedSha) {
+        console.warn(`[issue-source] not approving #${prInfo.number}: the PR is not at the reviewed commit`);
+        return;
+      }
+      const event = passed ? "APPROVE" : "REQUEST_CHANGES";
       const reviewBody = {
-        commit_id: prInfo.headRefOid,
-        event: "REQUEST_CHANGES",
+        commit_id: reviewedSha ?? prInfo.headRefOid,
+        event,
         body: output.summary,
         comments: output.comments.map((c) => ({
           path: c.path,
@@ -466,6 +501,61 @@ export class IssueSource {
           body: c.body,
         })),
       };
+
+      // ── Reviewer App path ──────────────────────────────────────────────────
+      const { reviewerTokenProvider, fetch: fetchFn, fetchApiRepo, apiUrl } = self.opts ?? {};
+      if (reviewerTokenProvider) {
+        const apiRepo = fetchApiRepo ?? self.repo;
+        if (!apiRepo) {
+          console.warn(`[issue-source] reviewer App token is set but repo slug is unknown — falling back to plain PR comment`);
+          yield* self.prComment(prInfo.number, formatReviewAsComment(output));
+          return;
+        }
+        const posted = yield* Effect.promise(async () => {
+          let token: string;
+          try {
+            token = await reviewerTokenProvider.get();
+          } catch (err) {
+            console.warn(`[issue-source] could not mint reviewer App token — falling back to plain PR comment:`, (err as Error).message ?? err);
+            return false;
+          }
+          const doFetch: IssueSourceFetch = fetchFn ?? (async (url, init) => {
+            const r = await fetch(url, init as RequestInit);
+            return { ok: r.ok, status: r.status, json: () => r.json() as Promise<unknown> };
+          });
+          const reviewUrl = `${apiUrl ?? "https://api.github.com"}/repos/${apiRepo}/pulls/${prInfo.number}/reviews`;
+          const headers: Record<string, string> = {
+            authorization: `Bearer ${token}`,
+            accept: "application/vnd.github+json",
+            "x-github-api-version": "2022-11-28",
+            "content-type": "application/json",
+          };
+          // Try with inline comments first.
+          try {
+            const r1 = await doFetch(reviewUrl, { method: "POST", headers, body: JSON.stringify(reviewBody) });
+            if (r1.ok) return true;
+            console.warn(`[issue-source] reviewer App inline review HTTP ${r1.status} — retrying without inline comments`);
+          } catch (err) {
+            console.warn(`[issue-source] reviewer App inline review failed — retrying without inline comments:`, (err as Error).message);
+          }
+          // Retry without inline comments.
+          try {
+            const r2 = await doFetch(reviewUrl, { method: "POST", headers, body: JSON.stringify({ ...reviewBody, comments: [] }) });
+            if (r2.ok) return true;
+            console.warn(`[issue-source] reviewer App body-only review HTTP ${r2.status} — falling back to plain PR comment`);
+          } catch (err) {
+            console.warn(`[issue-source] reviewer App body-only review failed — falling back to plain PR comment:`, (err as Error).message);
+          }
+          return false;
+        });
+        if (!posted) yield* self.prComment(prInfo.number, formatReviewAsComment(output));
+        return;
+      }
+
+      // ── gh-api fallback path (no reviewer App token) ──────────────────────
+      // GitHub rejects REQUEST_CHANGES from a PR's own author (HTTP 422). A plain
+      // PR comment carries the same feedback without that restriction, so it is
+      // the final fallback rather than letting the verdict go unposted.
       const post = (body: unknown) =>
         self.ghWithInput(
           "postPrReview",
@@ -495,7 +585,7 @@ export class IssueSource {
       );
       if (bodyOnly) return;
 
-      yield* self.comment(issueId, formatReviewAsComment(output));
+      yield* self.prComment(prInfo.number, formatReviewAsComment(output));
     });
   }
 

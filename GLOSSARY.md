@@ -60,7 +60,17 @@ The label marking an issue the orchestrator has handed to a person.
 The GitHub App whose short-lived token the orchestrator fetches and pushes with.
 
 **Reviewer App**:
-The GitHub App set up to post PR reviews; not used yet.
+The GitHub App that posts the AI review on a PR, since the identity that opened the PR cannot review it.
+
+**Merge policy**:
+The rules a reviewed, green PR must also meet before the pipeline lets it auto-merge (ADR-0036).
+
+**Paused**:
+The state, recorded as an open `agent:paused` issue, in which no new issue is claimed (ADR-0037).
+_Avoid_: stopped (the orchestrator keeps running).
+
+**Deferred**:
+Work held back by a Claude usage limit until it resets, without counting as a failure (ADR-0038).
 
 **RAG sidecar**:
 The opt-in per-repository code index (`agentic-rag`) that sandboxes query over MCP (ADR-0035).
