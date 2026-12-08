@@ -12,7 +12,7 @@
  */
 import { Effect } from "effect";
 import { causeOf, orLog } from "./infra.ts";
-import { countFixupRounds, fixupRoundComment } from "./fixup-rounds.ts";
+import { countFixupRounds, fixupRoundComment, fixupRoundRefundComment } from "./fixup-rounds.ts";
 import { formatReviewAsComment } from "./issue-source.ts";
 import { findSecrets, type KnownSecret } from "./secret-scan.ts";
 import { DEFAULT_DAILY_CAP, mergePolicy, type MergeFacts } from "./merge-policy.ts";
@@ -108,7 +108,8 @@ export interface ReviewResult {
 export type FixupResult =
   | { readonly result: "pushed" }
   | { readonly result: "blocked"; readonly reason?: string }
-  | { readonly result: "failed"; readonly reason: string };
+  | { readonly result: "failed"; readonly reason: string }
+  | { readonly result: "deferred"; readonly resetAt: Date | null };
 
 /** The merge-policy facts only GitHub can answer; the pipeline knows the rest. */
 export type PrMergeFacts = Pick<
@@ -219,9 +220,18 @@ export function createPipeline(deps: PipelineDeps) {
               yield* deps.comment(snapshot.number, fixupRoundComment(rounds, max));
               console.log(`${prefix} → fix-up round ${rounds}/${max}`);
               const result = yield* deps.fixup(issue, action.brief);
-              if (result.result === "blocked") yield* handOver(result.reason ?? "the fix-up was blocked by the secret scan");
-              else if (result.result === "pushed") yield* execute(reduce(state(), { type: "FixupFinished", pr }));
-              else {
+              if (result.result === "deferred") {
+                // Quota / usage-limit: refund the pre-recorded round so it doesn't
+                // count against maxFixupRounds. The refund is durable (comment) so a
+                // restart also sees the correct count. Skip hand-over and handled marker.
+                rounds -= 1;
+                yield* deps.comment(snapshot.number, fixupRoundRefundComment());
+                deferred = true;
+              } else if (result.result === "blocked") {
+                yield* handOver(result.reason ?? "the fix-up was blocked by the secret scan");
+              } else if (result.result === "pushed") {
+                yield* execute(reduce(state(), { type: "FixupFinished", pr }));
+              } else {
                 console.log(`${prefix} fix-up failed: ${result.reason}`);
                 yield* execute(reduce(state(), { type: "FixupFailed", pr }));
               }

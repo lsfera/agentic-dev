@@ -450,7 +450,16 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       mode,
       gitGuard,
       knownSecrets,
-    });
+    }).pipe(
+      Effect.tap((result) => {
+        if (result.result === "deferred") {
+          const deferUntil = result.resetAt ?? new Date(Date.now() + DEFAULT_QUOTA_DEFER_MS);
+          if (!quotaUntil || deferUntil > quotaUntil) quotaUntil = deferUntil;
+          console.log(`[${mode}] fixup #${n} quota-limited — deferring (until ${quotaUntil!.toISOString()})`);
+        }
+        return Effect.void;
+      }),
+    );
 
   const pipeline = createPipeline({
     policy,
@@ -1146,7 +1155,13 @@ export const fixupIssue = (
       return { result: "blocked", reason: "the push was rejected: the App lacks the `workflows` permission" } as const;
     }
     return pushed.pushed ? ({ result: "pushed" } as const) : ({ result: "blocked" } as const);
-  }).pipe(Effect.catch((err) => Effect.succeed({ result: "failed", reason: String(causeOf(err)) } as const)));
+  }).pipe(Effect.catch((err) => Effect.sync(() => {
+    const rawErr = causeOf(err);
+    const errText = rawErr instanceof Error ? rawErr.message : String(rawErr ?? err);
+    const qr = classifyQuota(errText, new Date());
+    if (qr.limited) return { result: "deferred" as const, resetAt: qr.resetAt };
+    return { result: "failed" as const, reason: String(rawErr) };
+  })));
 };
 
 /** processIssue outcome when the agent's branch carried secrets (#183). */

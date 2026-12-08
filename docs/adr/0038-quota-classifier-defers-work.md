@@ -66,7 +66,10 @@ boot reconcile (ADR-0021).
   the PR keeps `agent:in-review` and is re-reviewed by the boot reconcile after a restart.
 - The classifier assumes the limit surfaces in the error message of the sandbox run. If the
   agent instead exits normally with the message only in its output, that run is not classified.
-- Fix-up runs are not quota-aware: a limited fix-up counts as a failed round.
+- Fix-up runs (`AGENTIC_FIXUP_TIER=claude`) are quota-aware: a quota-limited fix-up posts a
+  refund comment that cancels the pre-recorded round marker, so it does not count against
+  `maxFixupRounds`. The refund is durable; a restart reads the net count (rounds − refunds)
+  from PR comments, so the budget is correctly preserved across restarts.
 
 ## Consequences
 - A Claude usage-limit error no longer burns the retry budget or routes work to a
