@@ -111,6 +111,9 @@ export interface RunnerOptions {
   readonly localModel?: string;
   /** Inner image for the local tier (default: "sandcastle-opencode:local"). */
   readonly localImageName?: string;
+  /** Branch a new agent branch forks from. Without it sandcastle uses HEAD, which a
+   *  concurrent git sequence in the shared checkout may have moved. */
+  readonly baseBranch?: string;
   /** Host repo root; anchors sandcastle worktrees/.env. Should be the
    *  path-matched mount (process.cwd() of the orchestrator). */
   readonly cwd?: string;
@@ -404,6 +407,7 @@ export class SandboxRunner {
         ensureUpstreamSkills(opts.cwd ?? process.cwd());
         return createSandbox({
           branch,
+          baseBranch: opts.baseBranch,
           sandbox: docker(buildAgentDockerOptions(opts, agentInput)),
           cwd: opts.cwd,
           copyToWorktree: agentInput.copyToWorktree,

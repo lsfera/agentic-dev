@@ -22,6 +22,7 @@
  */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { Effect, Semaphore } from "effect";
 import type { GitRun } from "./infra.ts";
 
 const sh = promisify(execFile);
@@ -130,6 +131,12 @@ export interface GitGuard {
   readonly trustedUrl: string;
   /** Verify a token can be obtained (no-op without `auth`). Rejects with the auth error. */
   ensureAuth(): Promise<void>;
+  /**
+   * Run `sequence` with the host repo to itself. Implementations, reviews and fix-ups
+   * run concurrently and share one checkout, so every sequence that moves HEAD or a
+   * ref goes through here. Released on success, failure and interruption. Not reentrant.
+   */
+  exclusive<A, E, R>(sequence: Effect.Effect<A, E, R>): Effect.Effect<A, E, R>;
 }
 
 /** Extra git env (GIT_CONFIG_*) that authenticates network operations; may reject. */
@@ -165,8 +172,10 @@ export function createGitGuard(opts: { repoRoot: string; trustedUrl: string; exe
     }
     return git([...args]);
   };
+  const checkout = Semaphore.makeUnsafe(1);
   return {
     run,
+    exclusive: (sequence) => checkout.withPermits(1)(sequence),
     trustedUrl: opts.trustedUrl,
     async ensureAuth() {
       if (opts.auth) await opts.auth();

@@ -284,6 +284,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     localModel: process.env.AGENTIC_LOCAL_MODEL,
     localImageName: process.env.SANDCASTLE_OPENCODE_IMAGE,
     cwd: repoRoot,
+    baseBranch: base,
     network,
     containerUid,
     containerGid,
@@ -329,21 +330,6 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   // Issue ids whose pipeline step (review + possible fix-up) is currently
   // running. Separate from inFlight so the two caps are independent.
   const inFlightReview: number[] = [];
-  // Serialise the git operations in the fixup path (refreshBase + syncAgentBranch)
-  // so concurrent fixup steps don't race on the orchestrator's checkout.
-  let gitFixupLock: Promise<void> = Promise.resolve();
-  const withGitFixupLock = <A, E>(fn: () => Effect.Effect<A, E>): Effect.Effect<A, E> =>
-    Effect.gen(function* () {
-      let resolveNext!: () => void;
-      const myTurn = gitFixupLock;
-      gitFixupLock = new Promise<void>((r) => { resolveNext = r; });
-      yield* Effect.promise(() => myTurn);
-      try {
-        return yield* fn();
-      } finally {
-        resolveNext();
-      }
-    }) as Effect.Effect<A, E>;
   // Per-issue count of SandboxFailed events dispatched this run. Persists
   // across ticks so the retry cap is enforced within a single orchestrator run.
   const failedAttempts: Record<number, number> = {};
@@ -409,7 +395,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
         if (action.type === "Reindex") {
           console.log(`[${mode}] #${pr.issue} merged — refreshing base and reindexing RAG sidecar`);
           // Bring origin/<base> up to date first so the sidecar indexes the new tip.
-          yield* refreshBaseEffect(base, gitGuard.run).pipe(
+          yield* gitGuard.exclusive(refreshBaseEffect(base, gitGuard.run)).pipe(
             Effect.tapError((err) =>
               Effect.sync(() => console.warn(`[${mode}] refreshBase before RAG reindex failed:`, causeOf(err))),
             ),
@@ -501,8 +487,6 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
   };
 
   // A fix-up round runs with the RAG gate evaluated just before its sandbox starts (fails open).
-  // Git operations (refreshBase + syncAgentBranch) are serialised via withGitFixupLock so
-  // concurrent fix-up steps don't race on the orchestrator's checkout.
   const runFixup = (n: number, brief: string): Effect.Effect<FixupResult> =>
     fixupIssue(n, brief, {
       issues,
@@ -513,7 +497,6 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
       mode,
       gitGuard,
       knownSecrets,
-      gitLock: withGitFixupLock,
     }).pipe(
       Effect.tap((result) => {
         if (result.result === "deferred") {
@@ -533,7 +516,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     removeLabel: (n, label) => issues.removeLabel(n, label),
     failureDetails: (failed) => describeFailures(failed, (job) => issues.failedJobLog(job), knownSecrets),
     syncBranch: (n) =>
-      refreshBaseEffect(base, gitGuard.run).pipe(Effect.andThen(syncAgentBranchEffect(n, gitGuard.run))),
+      gitGuard.exclusive(refreshBaseEffect(base, gitGuard.run).pipe(Effect.andThen(syncAgentBranchEffect(n, gitGuard.run)))),
     review: (n) => reviewPr(n, `[pipeline] #${n}`),
     postReview: (n, output, sha) => issues.postPrReview(n, output, sha),
     mergeFacts: (n, sha) => issues.prMergeFacts(n, sha, base),
@@ -678,7 +661,7 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     }
     if (bootNeedsReindex) {
       console.log(`[${mode}] boot reconcile: refreshing base and reindexing RAG sidecar (once for all prior merges)`);
-      yield* refreshBaseEffect(base, gitGuard.run).pipe(
+      yield* gitGuard.exclusive(refreshBaseEffect(base, gitGuard.run)).pipe(
         Effect.tapError((err) =>
           Effect.sync(() => console.warn(`[${mode}] boot reconcile: refreshBase before RAG reindex failed:`, causeOf(err))),
         ),
@@ -897,13 +880,12 @@ const main: Effect.Effect<void, GhError | ShellError> = Effect.gen(function* () 
     return Effect.gen(function* () {
       console.log(`${prefix} opening revert PR on branch ${branch} for factory commit ${sha.slice(0, 7)}`);
 
-      // Ensure origin/<base> is current before branching.
-      yield* refreshBaseEffect(base, gitGuard.run).pipe(
-        Effect.tapError((e) => Effect.sync(() => console.warn(`${prefix} refreshBase failed:`, causeOf(e)))),
-        Effect.ignore,
+      // Ensure origin/<base> is current before branching; nothing else may move HEAD in between.
+      const outcome = yield* gitGuard.exclusive(
+        refreshBaseEffect(base, gitGuard.run).pipe(
+          Effect.andThen(revertAndPush(gitGuard.run, base, sha, issueId)),
+        ),
       );
-
-      const outcome = yield* revertAndPush(gitGuard.run, base, sha, issueId);
       if (outcome === "conflict") {
         console.warn(`${prefix} git revert conflicted: not a pure inverse, leaving the revert for a human`);
         return;
@@ -1194,18 +1176,12 @@ export const fixupIssue = (
     readonly gitGuard: GitGuard;
     readonly knownSecrets: readonly KnownSecret[];
     readonly sleep?: Sleep;
-    /** Optional lock that serialises git operations to avoid concurrent-fixup
-     *  races on the orchestrator's checkout. Identity (no lock) when omitted. */
-    readonly gitLock?: <A, E>(fn: () => Effect.Effect<A, E>) => Effect.Effect<A, E>;
   },
 ): Effect.Effect<FixupResult> => {
   const { issues, base, mode, gitGuard, knownSecrets, sleep } = deps;
-  const gitLock = deps.gitLock ?? (<A, E>(fn: () => Effect.Effect<A, E>) => fn());
   return Effect.gen(function* () {
-    yield* gitLock(() =>
-      refreshBaseEffect(base, gitGuard.run).pipe(
-        Effect.andThen(syncAgentBranchEffect(n, gitGuard.run)),
-      ),
+    yield* gitGuard.exclusive(
+      refreshBaseEffect(base, gitGuard.run).pipe(Effect.andThen(syncAgentBranchEffect(n, gitGuard.run))),
     );
     const issue = yield* issues.get(n);
     const runner = yield* deps.runner;
@@ -1291,12 +1267,12 @@ export const processIssue = (
     // current origin/<base>, not a stale local HEAD that would conflict at merge
     // time (#28). Runs before resetAgentBranch so the recreated branch is based
     // on fresh origin.
-    yield* refreshBaseEffect(base, gitGuard.run);
-
     // Delete any stale agent/issue-N branch (local + remote) left by a prior
     // failed/partial run, so sandcastle branches from the current base instead
     // of reusing a stale ref that would conflict at merge time (#23).
-    yield* resetAgentBranchEffect(n, gitGuard.run);
+    yield* gitGuard.exclusive(
+      refreshBaseEffect(base, gitGuard.run).pipe(Effect.andThen(resetAgentBranchEffect(n, gitGuard.run))),
+    );
 
     const outcome = yield* runner.runIssue(issue);
     console.log(
