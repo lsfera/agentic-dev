@@ -19,6 +19,6 @@
   "dependencies": {
     "@ai-hero/sandcastle": "^0.19.0",
     "effect": "^4.2.0",
-    "headroom-ai": "^0.45.0"
+    "headroom-ai": "^0.46.0"
   }
 }
