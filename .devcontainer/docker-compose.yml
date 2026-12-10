@@ -144,7 +144,7 @@ services:
   # live LLM call, so no proxy-owned credential is consulted either way. Kept
   # here only in case a future backend/feature genuinely needs it; empty is fine.
   headroom:
-    image: ghcr.io/headroomlabs-ai/headroom@sha256:c960d8a9592e38b7a735d528d9c4c806d3f1ff98f12d07a106699f63f4c6601e # v0.45.0
+    image: ghcr.io/headroomlabs-ai/headroom@sha256:8be6f6e9eed175b6ee05a1c02d3282e87b00e7a7e7be56089cbdcfe642a3c8b7 # v0.45.0
     profiles: ["headroom"]
     # The image's ENTRYPOINT is already ["headroom", "proxy"] (`docker inspect`
     # confirms this) — `command:` supplies only CLI options, never the
