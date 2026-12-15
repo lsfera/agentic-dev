@@ -177,7 +177,7 @@ services:
   # Provides semantic code search to inner sandboxes via the `rag` MCP server.
   # See docs/contract-rag.md for the full contract.
   qdrant:
-    image: qdrant/qdrant:v1.20.3@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649
+    image: qdrant/qdrant:v1.20.4@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439
     profiles: ["rag"]
     volumes: [qdrant-data:/qdrant/storage]
     # A network of this project's own: on the shared devcontainer-network, every
