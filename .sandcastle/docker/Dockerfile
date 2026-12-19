@@ -1,4 +1,4 @@
-FROM node:26-bookworm@sha256:9f86aa4ebc43c4d83c6c53ed61ec5b969a5204c6c59af9ff36a1d566b9b6218f
+FROM node:26-bookworm@sha256:7c3962174e5880a36b74e44dccae51732f84818f4223577994084ffbcb2dc9da
 
 # Lean inner image (ADR-0002): git for the agent's checkout + commit work, and
 # curl only to install the Claude Code CLI below. No `gh` and no SSH mount in
